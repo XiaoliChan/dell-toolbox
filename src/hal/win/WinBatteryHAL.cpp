@@ -75,17 +75,17 @@ std::optional<int> queryCycleCountFromDriver() {
 }
 } // namespace
 
-WinBatteryHAL::WinBatteryHAL() = default;
+WinBatteryHAL::WinBatteryHAL(std::shared_ptr<WmiConnection> wmi)
+    : m_wmi(wmi ? std::move(wmi) : std::make_shared<WmiConnection>(L"ROOT\\WMI")) {}
 
-bool WinBatteryHAL::available() { return m_wmi.valid(); }
+bool WinBatteryHAL::available() { return m_wmi->valid(); }
 
 BatteryInfo WinBatteryHAL::read() {
     BatteryInfo info;
-    m_wmi.execQuery(L"ROOT\\WMI", L"SELECT * FROM MSBatteryClass", [&](IWbemClassObject* obj) {
+    m_wmi->execQuery(L"SELECT * FROM MSBatteryClass", [&](IWbemClassObject* obj) {
         info.present = true;
         const auto online = WmiConnection::readBoolProp(obj, L"PowerOnline");
         const auto charging = WmiConnection::readBoolProp(obj, L"Charging");
-        const auto discharging = WmiConnection::readBoolProp(obj, L"Discharging");
         const auto designed = WmiConnection::readIntProp(obj, L"DesignedCapacity");
         const auto full = WmiConnection::readIntProp(obj, L"FullChargedCapacity");
         const auto remaining = WmiConnection::readIntProp(obj, L"RemainingCapacity");
@@ -125,21 +125,30 @@ BatteryInfo WinBatteryHAL::read() {
             info.chemistry = *chemistry;
     });
 
-    if (!info.present)
+    if (!info.present) {
+        m_cycleCountProbed = false;
+        m_cachedCycleCount = -1;
         return info;
+    }
 
     // Cycle count: prefer the driver value (official-aligned); fall back to
-    // the Dell BatteryCycleCount WMI class. A count of 0 on a worn battery is
-    // a stub, so unknown stays -1 and the UI shows "-".
+    // the Dell BatteryCycleCount WMI class. Probe once per battery presence
+    // rather than hammering SetupDi + kernel IOCTLs every 1 Hz tick.
     if (info.cycleCount <= 0) {
-        if (const auto viaDriver = queryCycleCountFromDriver())
-            info.cycleCount = *viaDriver;
-        else
-            m_wmi.execQuery(L"ROOT\\WMI", L"SELECT * FROM BatteryCycleCount", [&](IWbemClassObject* obj) {
-                const auto v = WmiConnection::readIntProp(obj, L"CycleCount");
-                if (v && *v > 0 && info.cycleCount <= 0)
-                    info.cycleCount = *v;
-            });
+        if (!m_cycleCountProbed) {
+            m_cycleCountProbed = true;
+            if (const auto viaDriver = queryCycleCountFromDriver()) {
+                m_cachedCycleCount = *viaDriver;
+            } else {
+                m_wmi->execQuery(L"SELECT * FROM BatteryCycleCount", [&](IWbemClassObject* obj) {
+                    const auto v = WmiConnection::readIntProp(obj, L"CycleCount");
+                    if (v && *v > 0 && m_cachedCycleCount <= 0)
+                        m_cachedCycleCount = *v;
+                });
+            }
+        }
+        if (m_cachedCycleCount > 0)
+            info.cycleCount = m_cachedCycleCount;
     }
 
     // Percentage from capacities (matches Dell Power Manager's math). When the

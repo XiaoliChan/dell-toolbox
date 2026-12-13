@@ -19,13 +19,9 @@ class PerformancePage : public QWidget {
 public:
     explicit PerformancePage(HalSet hal, Controller* controller, ConfigStore* config, QWidget* parent = nullptr);
 
-private slots:
-    void refreshPowerPlans();
-
 private:
     void updatePowerPlans(const QVector<PowerPlanEntry>& plans, const QString& activeGuid);
     friend class UiRegressionTest;
-    bool m_planRefreshBusy = false;
     QWidget* buildPowerPlanCard();
     QWidget* buildSlidersCard();
     void refreshProfiles(const QString& selectName = {});

@@ -1,14 +1,20 @@
 add_subdirectory(core)
 
-qt_add_executable(dell-toolbox main.cpp)
-
-target_include_directories(dell-toolbox PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(dell-toolbox PRIVATE Qt6::Widgets dtb_core)
-if(WIN32)
-    target_link_libraries(dell-toolbox PRIVATE dwmapi) # dark title bar
+if(DTB_HAL STREQUAL "mock" OR BUILD_TESTING)
+    add_library(dtb_hal_mock STATIC hal/mock/MockHal.cpp)
+    target_include_directories(dtb_hal_mock PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(dtb_hal_mock PUBLIC dtb_core Qt6::Core)
 endif()
 
 add_subdirectory(ui)
+
+qt_add_executable(dell-toolbox main.cpp)
+
+target_include_directories(dell-toolbox PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(dell-toolbox PRIVATE dtb_ui dtb_core Qt6::Widgets)
+if(WIN32)
+    target_link_libraries(dell-toolbox PRIVATE shell32)
+endif()
 
 # AUTORCC compiles this qrc (see top-level CMAKE_AUTORCC). qt_add_resources
 # silently no-ops with a bare .qrc positional in this setup - the arrow image
@@ -20,11 +26,15 @@ if(DTB_HAL STREQUAL "win")
     add_subdirectory(hal/win)
     target_link_libraries(dell-toolbox PRIVATE dtb_hal_win)
     set_target_properties(dell-toolbox PROPERTIES WIN32_EXECUTABLE TRUE)
+    file(TO_CMAKE_PATH "${CMAKE_SOURCE_DIR}/res/dell-toolbox.ico" DTB_ICON_PATH)
+    configure_file(${CMAKE_SOURCE_DIR}/res/app.rc.in ${CMAKE_CURRENT_BINARY_DIR}/app.rc @ONLY)
     # UAC lives in the linker-generated manifest (/MANIFESTUAC); a hand-written
     # rc manifest caused "side-by-side configuration is incorrect" on real
     # machines even though it parsed as valid XML.
-    target_sources(dell-toolbox PRIVATE ${CMAKE_SOURCE_DIR}/res/app.rc)
+    target_sources(dell-toolbox PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/app.rc)
     if(DTB_REQUIRE_ADMIN)
         target_link_options(dell-toolbox PRIVATE "/MANIFESTUAC:level='requireAdministrator'")
     endif()
+else()
+    target_link_libraries(dell-toolbox PRIVATE dtb_hal_mock)
 endif()

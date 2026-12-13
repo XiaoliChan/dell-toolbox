@@ -1,6 +1,7 @@
 #include <QtTest>
+
+#include "hal/HalInterfaces.h"
 #include "hal/mock/MockHal.h"
-#include "hal/ModeWriteProbe.h"
 #include "hal/win/NvApiTypes.h"
 
 class TestHalContracts : public QObject {
@@ -17,6 +18,7 @@ private slots:
         QCOMPARE(probe.observe(true), Result::Pending);
         QCOMPARE(probe.observe(true), Result::Retained);
     }
+
     void repeatedMakeSetKeepsEarlierAdaptersAlive() {
         dtb::MockHal mock;
         const auto first = mock.makeSet();
@@ -25,28 +27,31 @@ private slots:
         QVERIFY(second.thermal->setFanPercent(0x33, 40));
         QCOMPARE(mock.writes.size(), 2);
     }
-    void timerDiesWithMock() {
-        int calls = 0;
-        {
-            dtb::MockHal mock;
-            mock.setScenario([&](dtb::SystemSnapshot&, int) { ++calls; });
-            mock.enableAutoAdvance(1);
-            QTRY_VERIFY_WITH_TIMEOUT(calls > 1, 1000);
-        }
-        const int stopped = calls;
-        QTest::qWait(20);
-        QCOMPARE(calls, stopped);
+
+    void mockScenarioAndWriteContracts() {
+        dtb::MockHal hal;
+        hal.setScenario([](dtb::SystemSnapshot& s, int tick) {
+            s.sensors.push_back({0x01, 70 + tick});
+            s.fans.push_back({0x33, 2000 + tick * 100});
+        });
+        dtb::HalSet set = hal.makeSet();
+        hal.advanceScenario();
+        QCOMPARE(set.thermal->sensorTemp(0x01), 70);
+        QCOMPARE(set.thermal->fanRpm(0x33), 2000);
+
+        set.thermal->setFanPercent(0x33, 150);
+        set.thermal->setFanPercent(0x33, -5);
+        QCOMPARE(hal.writes[0].value, 100);
+        QCOMPARE(hal.writes[1].value, 0);
+
+        hal.thermalAvailable = false;
+        QVERIFY(!set.thermal->available());
+        QVERIFY(!set.thermal->setMode(dtb::ThermalMode::GMode));
+
+        QVERIFY(set.charge->setMode(QStringLiteral("custom:55-80")));
+        QCOMPARE(set.charge->currentMode(), QStringLiteral("custom"));
     }
-    void restartingTimerDoesNotLeaveOldTimer() {
-        dtb::MockHal mock;
-        mock.enableAutoAdvance(1);
-        int calls = 0;
-        mock.setScenario([&](dtb::SystemSnapshot&, int) { ++calls; });
-        mock.enableAutoAdvance(60000);
-        QCOMPARE(calls, 1);
-        QTest::qWait(30);
-        QCOMPARE(calls, 1);
-    }
+
     void nvapiAbiMatchesPublishedHeader() {
         QCOMPARE(sizeof(dtb::win::NvGpuThermalSettings), size_t(68));
         QCOMPARE(sizeof(dtb::win::NvGpuDynamicPstatesInfoEx), size_t(72));
@@ -61,5 +66,6 @@ private slots:
         QCOMPARE(out.sensor[0].currentTemp, 57);
     }
 };
+
 QTEST_GUILESS_MAIN(TestHalContracts)
 #include "test_hal_contracts.moc"

@@ -1,14 +1,12 @@
 #include "hal/win/WinGpuHAL.h"
 #include "hal/win/NvApiTypes.h"
 
-#include <QLoggingCategory>
 #include <QString>
 
 #include <windows.h>
 
 namespace dtb::win {
 namespace {
-Q_LOGGING_CATEGORY(lcGpu, "dtb.gpu")
 
 template <typename Fn>
 Fn query(void* module, unsigned int id) {

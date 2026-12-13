@@ -2,11 +2,9 @@
 
 #include <QAbstractItemView>
 #include <QComboBox>
-#include <QInputDialog>
-#include <QProcess>
-#include <QPointer>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QPushButton>
 #include <QSlider>
 #include <QVBoxLayout>
@@ -184,40 +182,6 @@ void PerformancePage::updatePowerPlans(const QVector<PowerPlanEntry>& plans, con
     m_planCombo->setCurrentIndex(activeIndex);
 }
 
-void PerformancePage::refreshPowerPlans() {
-    if (m_planRefreshBusy || m_planCombo->view()->isVisible())
-        return;
-    m_planRefreshBusy = true;
-    auto* list = new QProcess(this);
-    auto* timeout = new QTimer(list);
-    timeout->setSingleShot(true);
-    connect(timeout, &QTimer::timeout, list, &QProcess::kill);
-    timeout->start(10000);
-    connect(list, &QProcess::errorOccurred, this, [this, list](QProcess::ProcessError e) {
-        if (e == QProcess::FailedToStart) {
-            m_planRefreshBusy = false;
-            list->deleteLater();
-        }
-    });
-    connect(list, &QProcess::finished, this, [this, list](int code, QProcess::ExitStatus status) {
-        list->deleteLater();
-        m_planRefreshBusy = false;
-        if (code != 0 || status != QProcess::NormalExit)
-            return; // retain the last successful read on errors
-        const QString output = QString::fromLocal8Bit(list->readAllStandardOutput());
-        QString activeGuid;
-        for (const QString& line : output.split(QLatin1Char('\n'))) {
-            if (!line.trimmed().endsWith(QLatin1Char('*')))
-                continue;
-            const auto active = parsePowerPlans(line);
-            if (!active.isEmpty())
-                activeGuid = active.first().guid;
-        }
-        updatePowerPlans(parsePowerPlans(output), activeGuid);
-    });
-    list->start(m_controller->powerCfgProgram(), {QStringLiteral("/list")});
-}
-
 QWidget* PerformancePage::buildPowerPlanCard() {
     auto* box = new Card(QStringLiteral("Operating system power plan"), this);
     auto* layout = box->bodyLayout();
@@ -228,17 +192,17 @@ QWidget* PerformancePage::buildPowerPlanCard() {
         const QString guid = m_planCombo->itemData(index).toString();
         if (guid.isEmpty() || m_controller->passive())
             return;
-        const QPointer<PerformancePage> guard(this);
-        m_controller->setActivePlan(guid, [guard](bool) { if (guard) guard->refreshPowerPlans(); });
+        m_controller->setActivePlan(guid, nullptr);
     });
     m_planCombo->setEnabled(!m_controller->passive());
     connect(m_controller, &Controller::snapshotUpdated, this, [this] {
         m_planCombo->setEnabled(!m_controller->passive());
     });
-    refreshPowerPlans();
-    auto* planTimer = new QTimer(box);
-    connect(planTimer, &QTimer::timeout, this, &PerformancePage::refreshPowerPlans);
-    planTimer->start(5000);
+    connect(m_controller, &Controller::powerPlansUpdated, this, &PerformancePage::updatePowerPlans);
+    if (!m_controller->powerPlans().isEmpty())
+        updatePowerPlans(m_controller->powerPlans(), m_controller->activePlanGuid());
+    else
+        m_controller->requestPowerPlansRefresh();
     return box;
 }
 

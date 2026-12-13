@@ -1,6 +1,5 @@
 #include "hal/mock/MockHal.h"
 
-#include <QCoreApplication>
 #include <QTimer>
 
 #include <algorithm>
@@ -75,6 +74,8 @@ HalSet MockHal::makeSet() {
     set.gpu = gpu.get();
     set.load = load.get();
     set.charge = charge.get();
+    set.systemModel = systemModel;
+    set.isConflictingAppRunning = [this] { return awccRunning; };
     return set;
 }
 

@@ -2,29 +2,28 @@
 
 #include <QHash>
 
+#include <climits>
+
 #include "core/FanCurve.h"
-#include "core/Policy.h"
+#include "core/Snapshot.h"
 
 namespace dtb {
 
 // The user's saved steady state: a thermal mode plus, in Custom mode, one
-// curve per fan. Always active; every other layer only overrides it.
-class BaselinePolicy : public Policy {
+// curve per fan with falling-edge hysteresis and 100% sensor-loss fail-safe.
+class BaselinePolicy {
 public:
-    BaselinePolicy();
+    BaselinePolicy() = default;
 
-    QString name() const override { return QStringLiteral("baseline"); }
-    PolicyPriority priority() const override { return PolicyPriority::Baseline; }
-    bool active(const SystemSnapshot&) override { return true; }
-    ControlTargets compute(const SystemSnapshot& s) override;
+    ControlTargets compute(const SystemSnapshot& s);
 
-    void setMode(ThermalMode m);
+    void setMode(ThermalMode m) { m_mode = m; }
     ThermalMode mode() const { return m_mode; }
     void setFanCurve(FanId fan, SensorId sensor, const FanCurve& curve);
 
 private:
     struct FanConfig {
-        SensorId sensor;
+        SensorId sensor = 0;
         FanCurve curve;
         int lastTempC = INT_MIN;
     };

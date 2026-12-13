@@ -1,8 +1,11 @@
 #pragma once
 
-#include "core/Snapshot.h"
-#include "hal/ModeWriteProbe.h"
 #include <QElapsedTimer>
+
+#include <memory>
+
+#include "core/Snapshot.h"
+#include "hal/HalInterfaces.h"
 #include "hal/win/DellAcpiChannel.h"
 #include "hal/win/WmiConnection.h"
 
@@ -12,7 +15,8 @@ namespace dtb::win {
 // tcc-g15/src/Backend/AWCCWmiWrapper.py exactly; do not "clean them up".
 class WinThermalHAL : public IThermalHAL {
 public:
-    WinThermalHAL();
+    explicit WinThermalHAL(std::shared_ptr<WmiConnection> wmi = nullptr,
+                           std::shared_ptr<DellAcpiChannel> acpi = nullptr);
 
     QVector<HalFanInfo> enumerateFans() override;
     int sensorTemp(SensorId id) override;
@@ -25,20 +29,21 @@ public:
     bool available() override;
     bool supportsGMode() override { return m_gMode != TriState::No; }
     std::optional<ThermalMode> readCurrentProfile() override;
-    // Diagnostic only: one raw GameShiftStatus op; -1 on failure.
-    int rawGameShiftOp(int op);
+    // Read-only diagnostic query of GameShiftStatus (op 0x02) for --doctor.
+    int readGameShiftLatch() override;
 
 private:
     bool startPerformanceCandidate(int first);
     int m_perfCandidate = -1;
+    int m_verifiedPerfIndex = -1;
     ModeWriteProbe m_perfProbe;
     QElapsedTimer m_perfProbeTimer;
     bool applyModeByte(int modeByte);
     std::optional<int> thermalInformationOp(int op, int id);
     std::optional<int> getFanSensorsOp(int op, int fan, int index = 0);
 
-    WmiConnection m_wmi; // ROOT\WMI
-    DellAcpiChannel m_acpi; // firmware-side profile readback (DPM's channel)
+    std::shared_ptr<WmiConnection> m_wmi; // ROOT\WMI
+    std::shared_ptr<DellAcpiChannel> m_acpi; // firmware-side profile readback (DPM's channel)
     bool m_acpiReady = false;
     int m_lastProfileCode = -1; // last raw AWCC profile code (log on change)
     int m_lastDaRaw = -1; // log DA raw-value transitions (G-Mode encoding hunt)

@@ -21,10 +21,6 @@
 #include "ui/Names.h"
 #include "ui/Theme.h"
 #include "ui/widgets/NavIcons.h"
-
-#ifdef DTB_HAL_WIN
-#include "hal/win/AwccConflict.h"
-#endif
 #include "ui/pages/BatteryPage.h"
 #include "ui/pages/DashboardPage.h"
 #include "ui/pages/PerformancePage.h"
@@ -112,23 +108,21 @@ MainWindow::MainWindow(HalSet hal, Controller* controller, ConfigStore* config, 
     // Every page is built: round the combo popups (see Theme.h).
     softenComboPopups(this);
 
-#ifdef DTB_HAL_WIN
-    // Coexistence: pause our writers whenever the official controller runs.
-    auto* watcher = new QTimer(this);
-    auto checkAwcc = [this] {
-        const bool awccRunning = !dtb::win::runningAwccProcs().isEmpty();
-        // "Take control" lets the user override monitor mode (e.g. after
-        // uninstalling AWCC left a lingering service running).
-        const bool passive = awccRunning && m_config->loadAwccCoexist() && !m_config->loadForceControl();
-        if (m_controller->passive() != passive)
-            m_controller->setPassive(passive);
-        if (m_dashboard)
-            m_dashboard->setAwccPaused(passive);
-    };
-    connect(watcher, &QTimer::timeout, this, checkAwcc);
-    watcher->start(4000);
-    checkAwcc();
-#endif
+    if (m_hal.isConflictingAppRunning) {
+        // Coexistence: pause our writers whenever the official controller runs.
+        auto checkAwcc = [this] {
+            const bool passive = m_hal.isConflictingAppRunning() && !m_config->loadForceControl();
+            if (m_controller->passive() != passive)
+                m_controller->setPassive(passive);
+            if (m_dashboard)
+                m_dashboard->setAwccPaused(passive);
+        };
+        auto* watcher = new QTimer(this);
+        connect(watcher, &QTimer::timeout, this, checkAwcc);
+        connect(m_controller, &Controller::coexistenceSettingsChanged, this, checkAwcc);
+        watcher->start(4000);
+        checkAwcc();
+    }
 }
 
 void MainWindow::buildNav() {
@@ -161,9 +155,10 @@ void MainWindow::buildTray() {
     auto* menu = new QMenu(this);
     m_trayMenu = menu;
     auto* modes = new QActionGroup(menu);
-    const QList<QPair<QString, ThermalMode>> modeActions = {{tr("Balanced"), ThermalMode::Balanced},
-                                                            {tr("G-Mode"), ThermalMode::GMode},
-                                                            {tr("Custom"), ThermalMode::Custom}};
+    const QList<QPair<QString, ThermalMode>> modeActions = {
+        {thermalModeName(ThermalMode::Balanced), ThermalMode::Balanced},
+        {thermalModeName(ThermalMode::GMode), ThermalMode::GMode},
+        {thermalModeName(ThermalMode::Custom), ThermalMode::Custom}};
     for (const auto& entry : modeActions) {
         QAction* action = menu->addAction(entry.first);
         action->setCheckable(true);
@@ -189,9 +184,8 @@ void MainWindow::buildTray() {
 }
 
 void MainWindow::setModeFromUi(ThermalMode mode) {
-    m_config->saveMode(mode);
-    m_controller->baseline()->setMode(mode);
-    m_controller->forceNextModeWrite();
+    m_controller->selectMode(mode);
+    syncTrayModes(mode);
 }
 
 void MainWindow::syncTrayModes(ThermalMode current) {
@@ -233,27 +227,7 @@ void MainWindow::showToast(const QString& title, const QString& body) {
 
 void MainWindow::onThermalModeChanged(ThermalMode current, bool external) {
     syncTrayModes(current);
-    QString name;
-    switch (current) {
-    case ThermalMode::Quiet:
-        name = tr("Quiet");
-        break;
-    case ThermalMode::Cool:
-        name = tr("Cool");
-        break;
-    case ThermalMode::Balanced:
-        name = tr("Balanced");
-        break;
-    case ThermalMode::Performance:
-        name = tr("Ultra Performance");
-        break;
-    case ThermalMode::GMode:
-        name = tr("G-Mode");
-        break;
-    case ThermalMode::Custom:
-        name = tr("Custom");
-        break;
-    }
+    const QString name = thermalModeName(current);
     m_tray->showMessage(external ? tr("Profile changed externally") : tr("Profile applied"),
                         external ? tr("Now following %1.").arg(name)
                                  : tr("Switched to %1.").arg(name),

@@ -44,7 +44,6 @@ private:
     QLabel* m_serial = nullptr;
     QLabel* m_chemistry = nullptr;
     QWidget* m_modesCard = nullptr;
-    QVBoxLayout* m_modesLayout = nullptr;
     QLabel* m_modesSource = nullptr;
     QButtonGroup* m_modeGroup = nullptr;
     QSlider* m_start = nullptr;

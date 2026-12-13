@@ -5,7 +5,7 @@ compile_commands.json
 *.user
 .vscode/
 .idea/
-Testing/
-/reference/
 dist/
+stage/
+dell-toolbox-windows-x64.zip
 __pycache__/

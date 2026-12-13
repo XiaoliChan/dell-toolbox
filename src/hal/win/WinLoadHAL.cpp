@@ -4,14 +4,9 @@
 #include <pdh.h>
 #include <pdhmsg.h>
 
-#include <QLoggingCategory>
 #include <QString>
 
 namespace dtb::win {
-namespace {
-Q_LOGGING_CATEGORY(lcLoad, "dtb.load")
-
-} // namespace
 
 WinLoadHAL::WinLoadHAL() {
     if (PdhOpenQueryW(nullptr, 0, static_cast<PDH_HQUERY*>(&m_query)) != ERROR_SUCCESS)
@@ -25,6 +20,9 @@ WinLoadHAL::WinLoadHAL() {
         m_query = nullptr;
         return;
     }
+    // Prime the first baseline sample so the initial cpuLoadPercent() read
+    // (including one-shot --doctor checks) produces a valid rate delta.
+    PdhCollectQueryData(static_cast<PDH_HQUERY>(m_query));
     m_ready = true;
 }
 

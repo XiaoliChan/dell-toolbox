@@ -2,34 +2,20 @@ find_package(Qt6 REQUIRED COMPONENTS Test)
 
 function(dtb_add_test NAME)
     qt_add_executable(${NAME} ${NAME}.cpp)
-    target_link_libraries(${NAME} PRIVATE dtb_core Qt6::Test)
+    target_link_libraries(${NAME} PRIVATE dtb_core dtb_hal_mock Qt6::Test)
     add_test(NAME ${NAME} COMMAND ${NAME})
 endfunction()
 
-dtb_add_test(test_snapshot)
 dtb_add_test(test_fancurve)
-dtb_add_test(test_policychain)
 dtb_add_test(test_scenedetector)
-dtb_add_test(test_dynamic)
 dtb_add_test(test_configstore)
-dtb_add_test(test_mockhal)
 dtb_add_test(test_controller)
 dtb_add_test(test_logger)
+dtb_add_test(test_hal_contracts)
 
 dtb_add_test(test_ui)
-target_sources(test_ui PRIVATE
-    ../src/ui/Theme.cpp
-    ../src/ui/widgets/Card.cpp
-    ../src/ui/widgets/FanCurveEditor.cpp
-    ../src/ui/pages/PerformancePage.cpp
-    ../src/ui/pages/ThermalPage.cpp
-    ../src/ui/pages/BatteryPage.cpp
-    ../src/ui/pages/SettingsPage.cpp
-)
-target_link_libraries(test_ui PRIVATE Qt6::Widgets)
+target_link_libraries(test_ui PRIVATE dtb_ui Qt6::Widgets)
 set_tests_properties(test_ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-
-dtb_add_test(test_hal_contracts)
 
 # Isolate subprocess-based tests from the host Windows power configuration.
 qt_add_executable(fake_powercfg fake_powercfg.cpp)

@@ -1,8 +1,8 @@
-#include <QTemporaryFile>
-#include <QTemporaryDir>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QDir>
+#include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <QtTest>
 
 #include "core/Controller.h"
@@ -100,9 +100,7 @@ private slots:
         });
         rig.tick(10);
         QCOMPARE(countWrites(rig.hal.writes, MockHal::Write::Kind::FanPercent), 2); // both fans, first tick only
-        // Enter the firmware manual table before sending fan targets.
         QVERIFY(hasModeWrite(rig.hal.writes, ThermalMode::Custom));
-        QCOMPARE(rig.ctrl->activePolicy(), QStringLiteral("baseline")); // dynamic is out of the chain until PL writes land
     }
 
     void sceneEntrySwitchesToGMode() {
@@ -112,33 +110,9 @@ private slots:
             s.gpu.utilPercent = 65; // over the 60% enter threshold
         });
         rig.tick(9);
-        QCOMPARE(rig.ctrl->activePolicy(), QStringLiteral("baseline")); // debounce not elapsed
+        QVERIFY(!hasModeWrite(rig.hal.writes, ThermalMode::GMode)); // debounce not elapsed
         rig.tick(1);
-        QCOMPARE(rig.ctrl->activePolicy(), QStringLiteral("scene"));
         QVERIFY(hasModeWrite(rig.hal.writes, ThermalMode::GMode));
-    }
-
-    void manualOverrideBeatsScene() {
-        Rig rig([](SystemSnapshot& s, int) {
-            s.sensors.push_back({0x01, 60});
-            s.sensors.push_back({0x06, 50});
-            s.gpu.utilPercent = 65;
-        });
-        rig.tick(11);
-        QCOMPARE(rig.ctrl->activePolicy(), QStringLiteral("scene"));
-
-        ControlTargets t;
-        t.mode = ThermalMode::Custom;
-        t.fanPercent.insert(0x33, 90);
-        rig.ctrl->manual()->set(t, rig.fakeNow);
-        rig.tick(1);
-        QCOMPARE(rig.ctrl->activePolicy(), QStringLiteral("manual"));
-        QVERIFY(hasModeWrite(rig.hal.writes, ThermalMode::Custom));
-        bool saw90 = false;
-        for (const auto& e : rig.hal.writes)
-            if (e.kind == MockHal::Write::Kind::FanPercent && e.fan == 0x33 && e.value == 90)
-                saw90 = true;
-        QVERIFY(saw90);
     }
 
     void adoptsExternalProfileChanges() {
@@ -153,30 +127,22 @@ private slots:
                     adopted = static_cast<int>(m);
                     lastExternal = external;
                 });
-        // The machine reports G-Mode (set in AWCC): DT adopts once the
-        // readback stays stable for 3 consecutive ticks (glitch debounce) -
-        // and not sooner. The startup write below fires the signal once with
-        // the saved baseline (internal), then the adoption follows.
         rig.hal.externalMode = ThermalMode::GMode;
         rig.tick(1);
         QCOMPARE(adopted, static_cast<int>(ThermalMode::Balanced)); // startup write, internal
         rig.tick(3); // inside the 5 s post-write adoption grace
-        QCOMPARE(adopted, static_cast<int>(ThermalMode::Balanced)); // not adopted yet
+        QCOMPARE(adopted, static_cast<int>(ThermalMode::Balanced));
         rig.tick(4); // grace over + 3 stable ticks: adopted now
         QCOMPARE(adopted, static_cast<int>(ThermalMode::GMode));
-        QVERIFY(lastExternal); // firmware-reported, not our own write
+        QVERIFY(lastExternal);
         QCOMPARE(rig.cfg->loadMode(), ThermalMode::GMode);
-        // No write-back: the adopted mode is cached as already-applied.
         QVERIFY(!hasModeWrite(rig.hal.writes, ThermalMode::GMode));
-        // Clearing the external reading stops re-adopting.
         rig.hal.externalMode.reset();
         rig.tick(1);
         QCOMPARE(rig.cfg->loadMode(), ThermalMode::GMode);
     }
 
     void customBaselineNeverAdopts() {
-        // Custom owns fans + plan; firmware table codes are never "Custom",
-        // so the adoption loop must leave the user alone.
         Rig rig(nullptr, ThermalMode::Custom);
         rig.hal.externalMode = ThermalMode::GMode;
         rig.tick(10);
@@ -250,8 +216,7 @@ private slots:
         rig.tick();
         QVERIFY(hasModeWrite(rig.hal.writes, ThermalMode::Balanced));
 
-        rig.ctrl->baseline()->setMode(ThermalMode::Custom);
-        rig.ctrl->forceNextModeWrite();
+        rig.ctrl->selectMode(ThermalMode::Custom);
         rig.tick();
         rig.hal.writes.clear();
         rig.hal.state.gpu.utilPercent = 90;
@@ -265,17 +230,11 @@ private slots:
         QCOMPARE(countWrites(rig.hal.writes, MockHal::Write::Kind::FanPercent), 2);
     }
 
-    void resetClearsManualOverrides() {
+    void resetRestoresBalancedMode() {
         Rig rig;
-        ControlTargets manual;
-        manual.mode = ThermalMode::GMode;
-        rig.ctrl->manual()->set(manual, rig.fakeNow);
-        rig.ctrl->setManualProfileName(QStringLiteral("old"));
         rig.cfg->resetToDefaults();
         rig.ctrl->reloadFromConfig();
-        QVERIFY(!rig.ctrl->manual()->active(rig.fakeNow));
-        QVERIFY(rig.ctrl->manualProfileName().isEmpty());
-        rig.ctrl->setPowerPlanSyncEnabled(false); // reset restored the production default
+        rig.ctrl->setPowerPlanSyncEnabled(false);
         rig.tick();
         QVERIFY(hasModeWrite(rig.hal.writes, ThermalMode::Balanced));
     }
@@ -324,12 +283,9 @@ private slots:
     void emitsSnapshotSignal() {
         Rig rig([](SystemSnapshot& s, int) { s.sensors.push_back({0x01, 50}); });
         int snapshots = 0;
-        QString lastPolicy;
         connect(rig.ctrl.get(), &Controller::snapshotUpdated, [&](const SystemSnapshot&) { ++snapshots; });
-        connect(rig.ctrl.get(), &Controller::activePolicyChanged, [&](const QString& n) { lastPolicy = n; });
         rig.tick(3);
         QCOMPARE(snapshots, 3);
-        QCOMPARE(lastPolicy, QStringLiteral("baseline"));
     }
 };
 

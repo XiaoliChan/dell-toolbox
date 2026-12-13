@@ -11,7 +11,6 @@ public:
     CircularGauge(const QString& caption, int maxValue, const QString& unit, QWidget* parent = nullptr);
 
     void setValue(int value);
-    void setUnit(const QString& unit);
     // Absolute thresholds (80/90 on the value itself, e.g. temperatures);
     // default is fraction-of-max thresholds (0.8/0.9, e.g. fan RPM).
     void setAbsoluteColors(bool on) { m_absoluteColors = on; }

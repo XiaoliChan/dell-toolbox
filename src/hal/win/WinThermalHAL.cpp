@@ -40,11 +40,14 @@ std::optional<ThermalMode> modeFromProfileCode(int code) {
 }
 } // namespace
 
-WinThermalHAL::WinThermalHAL() {
+WinThermalHAL::WinThermalHAL(std::shared_ptr<WmiConnection> wmi,
+                             std::shared_ptr<DellAcpiChannel> acpi)
+    : m_wmi(wmi ? std::move(wmi) : std::make_shared<WmiConnection>(L"ROOT\\WMI")),
+      m_acpi(acpi ? std::move(acpi) : std::make_shared<DellAcpiChannel>(m_wmi)) {
     // The DA channel is optional (machines without it keep everything except
-    // live profile readback).
-    m_acpi.initialize();
-    m_acpiReady = m_acpi.valid();
+    // DA fallback readback).
+    m_acpi->initialize();
+    m_acpiReady = m_acpi->valid();
 }
 
 std::optional<ThermalMode> WinThermalHAL::readCurrentProfile() {
@@ -72,7 +75,7 @@ std::optional<ThermalMode> WinThermalHAL::readCurrentProfile() {
     if (!m_acpiReady)
         return std::nullopt;
     DellAcpiChannel::UsttModes modes;
-    if (!m_acpi.getUsttModes(modes) || modes.error != 0)
+    if (!m_acpi->getUsttModes(modes) || modes.error != 0)
         return std::nullopt;
     // Log raw transitions once: keeps teaching us what the DA side reports.
     if (modes.current != m_lastDaRaw) {
@@ -95,22 +98,22 @@ std::optional<ThermalMode> WinThermalHAL::readCurrentProfile() {
     }
 }
 
-bool WinThermalHAL::available() { return m_wmi.valid(); }
+bool WinThermalHAL::available() { return m_wmi->valid(); }
 
 std::optional<int> WinThermalHAL::thermalInformationOp(int op, int id) {
-    return m_wmi.callInstanceMethod(L"AWCCWmiMethodFunction", L"Thermal_Information", ((id & 0xFF) << 8) | op);
+    return m_wmi->callInstanceMethod(L"AWCCWmiMethodFunction", L"Thermal_Information", ((id & 0xFF) << 8) | op);
 }
 
 std::optional<int> WinThermalHAL::getFanSensorsOp(int op, int fan, int index) {
-    return m_wmi.callInstanceMethod(L"AWCCWmiMethodFunction", L"GetFanSensors",
-                                    ((index & 0xFF) << 16) | ((fan & 0xFF) << 8) | op);
+    return m_wmi->callInstanceMethod(L"AWCCWmiMethodFunction", L"GetFanSensors",
+                                     ((index & 0xFF) << 16) | ((fan & 0xFF) << 8) | op);
 }
 
 QVector<HalFanInfo> WinThermalHAL::enumerateFans() {
     if (m_enumerated)
         return m_fans;
     m_enumerated = true;
-    if (!m_wmi.valid())
+    if (!m_wmi->valid())
         return m_fans;
     for (FanId fan = kFanFirst; fan <= kFanLast; ++fan) {
         const auto count = getFanSensorsOp(1, fan); // GetFanRelatedSensorsCountById
@@ -138,8 +141,8 @@ int WinThermalHAL::fanRpm(FanId id) {
 }
 
 bool WinThermalHAL::applyModeByte(int modeByte) {
-    const auto res = m_wmi.callInstanceMethod(L"AWCCWmiMethodFunction", L"Thermal_Control",
-                                              ((modeByte & 0xFF) << 8) | 1);
+    const auto res = m_wmi->callInstanceMethod(L"AWCCWmiMethodFunction", L"Thermal_Control",
+                                               ((modeByte & 0xFF) << 8) | 1);
     const bool ok = res && *res == 0;
     dtbLog(info) << "Thermal_Control mode 0x" << Qt::hex << modeByte << " -> " << (res ? *res : -1)
                  << (ok ? " (ok)" : " (REJECTED)");
@@ -148,7 +151,7 @@ bool WinThermalHAL::applyModeByte(int modeByte) {
 
 bool WinThermalHAL::setMode(ThermalMode mode) {
     cancelPendingModeWrite();
-    if (!m_wmi.valid())
+    if (!m_wmi->valid())
         return false;
 
     // Plain mode writes only - tcc-g15 semantics, real-machine proven: this
@@ -179,8 +182,12 @@ bool WinThermalHAL::setMode(ThermalMode mode) {
         return ok;
     }
 
-    if (mode == ThermalMode::Performance)
+    if (mode == ThermalMode::Performance) {
+        if (m_verifiedPerfIndex >= 0 && applyModeByte(kPerfCodes[m_verifiedPerfIndex]))
+            return true;
+        m_verifiedPerfIndex = -1;
         return startPerformanceCandidate(0);
+    }
 
     int value = kModeCustom;
     switch (mode) {
@@ -223,6 +230,7 @@ void WinThermalHAL::pollPendingModeWrite() {
     const auto raw = thermalInformationOp(kOpGetCurrentProfile, 0);
     const auto result = m_perfProbe.observe(raw && (*raw & 0xFF) == code);
     if (result == ModeWriteProbe::Result::Retained) {
+        m_verifiedPerfIndex = m_perfCandidate;
         dtbLog(info) << "performance table verified across ticks: 0x" << Qt::hex << code;
         cancelPendingModeWrite();
     } else if (result == ModeWriteProbe::Result::Rejected) {
@@ -236,21 +244,19 @@ void WinThermalHAL::cancelPendingModeWrite() {
     m_perfProbeTimer.invalidate();
 }
 
-// Diagnostic/recovery only (never called by the control loop): send one raw
-// GameShiftStatus op and return the reply (-1 on failure). Lets --doctor and
-// --gshift observe/clear a wedged latch on the real machine.
-int WinThermalHAL::rawGameShiftOp(int op) {
-    const auto r = m_wmi.callInstanceMethod(L"AWCCWmiMethodFunction", L"GameShiftStatus", op);
-    dtbLog(info) << "gshift op" << op << "->" << (r ? *r : -1);
+// Read-only diagnostic query (never called by the control loop): read the EC
+// GameShiftStatus latch (op 0x02) for --doctor.
+int WinThermalHAL::readGameShiftLatch() {
+    const auto r = m_wmi->callInstanceMethod(L"AWCCWmiMethodFunction", L"GameShiftStatus", kGameShiftGet);
     return r ? *r : -1;
 }
 
 bool WinThermalHAL::setFanPercent(FanId fan, int percent) {
-    if (fan < kFanFirst || fan > kFanLast || !m_wmi.valid())
+    if (fan < kFanFirst || fan > kFanLast || !m_wmi->valid())
         return false;
     const int spd = qBound(0, percent, 100);
-    const auto res = m_wmi.callInstanceMethod(L"AWCCWmiMethodFunction", L"Thermal_Control",
-                                              ((spd & 0xFF) << 16) | ((fan & 0xFF) << 8) | 2);
+    const auto res = m_wmi->callInstanceMethod(L"AWCCWmiMethodFunction", L"Thermal_Control",
+                                               ((spd & 0xFF) << 16) | ((fan & 0xFF) << 8) | 2);
     return res && *res == 0;
 }
 

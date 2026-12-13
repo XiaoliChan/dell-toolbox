@@ -50,9 +50,10 @@ unsigned char keyToAcpiMode(const QString& key) {
 }
 } // namespace
 
-WinChargeHAL::WinChargeHAL() {
-    m_acpi.initialize();
-    if (m_acpi.valid()) {
+WinChargeHAL::WinChargeHAL(std::shared_ptr<DellAcpiChannel> acpi)
+    : m_acpi(acpi ? std::move(acpi) : std::make_shared<DellAcpiChannel>()) {
+    m_acpi->initialize();
+    if (m_acpi->valid()) {
         m_source = QStringLiteral("dell-acpi");
         return;
     }
@@ -74,6 +75,8 @@ WinChargeHAL::WinChargeHAL() {
 }
 
 QList<IChargeThresholdHAL::Mode> WinChargeHAL::modes() {
+    if (m_modesCached)
+        return m_cachedModes;
     QList<Mode> all = {{"Adaptive", "adaptive"},
                        {"Standard", "standard"},
                        {"Express", "express"},
@@ -82,7 +85,7 @@ QList<IChargeThresholdHAL::Mode> WinChargeHAL::modes() {
     if (m_source == QLatin1String("dell-acpi")) {
         // Keep only modes the BIOS reports as supported.
         DellAcpiChannel::ChargeState state;
-        if (m_acpi.getChargeState(state) && state.error == 0 && state.capability != 0) {
+        if (m_acpi->getChargeState(state) && state.error == 0 && state.capability != 0) {
             QList<Mode> filtered;
             for (const Mode& entry : all) {
                 const unsigned char byte = keyToAcpiMode(entry.cctkValue);
@@ -109,11 +112,16 @@ QList<IChargeThresholdHAL::Mode> WinChargeHAL::modes() {
                 if (bit == 0 || (state.capability & bit))
                     filtered.append(entry);
             }
-            if (!filtered.isEmpty())
-                return filtered;
+            if (!filtered.isEmpty()) {
+                m_cachedModes = filtered;
+                m_modesCached = true;
+                return m_cachedModes;
+            }
         }
     }
-    return all;
+    m_cachedModes = all;
+    m_modesCached = true;
+    return m_cachedModes;
 }
 
 int WinChargeHAL::runCctk(const QStringList& args, QString* stdoutText) {
@@ -129,8 +137,8 @@ int WinChargeHAL::runCctk(const QStringList& args, QString* stdoutText) {
 QString WinChargeHAL::currentMode() {
     if (m_source == QLatin1String("dell-acpi")) {
         DellAcpiChannel::ChargeState state;
-        if (!m_acpi.getChargeState(state) || state.error != 0) {
-            qCWarning(lcCharge) << "charge state read failed: ok=" << m_acpi.valid()
+        if (!m_acpi->getChargeState(state) || state.error != 0) {
+            qCWarning(lcCharge) << "charge state read failed: ok=" << m_acpi->valid()
                                 << "error=" << state.error << "mode=" << state.mode;
             return {};
         }
@@ -144,7 +152,12 @@ QString WinChargeHAL::currentMode() {
     if (m_source == QLatin1String("cctk")) {
         QString out;
         const int code = runCctk({"--PrimaryBattChargeCfg"}, &out);
-        if (code != 0 || isPasswordBlocked(code))
+        if (isPasswordBlocked(code)) {
+            m_reason = QStringLiteral("BIOS setup password blocks cctk changes");
+            m_cctkUsable = false;
+            return {};
+        }
+        if (code != 0)
             return {};
         static const QRegularExpression re("PrimaryBattChargeCfg\\s*=\\s*([A-Za-z]+)");
         const auto match = re.match(out);
@@ -168,14 +181,11 @@ bool WinChargeHAL::setMode(const QString& value) {
     } else if (key == QLatin1String("custom")) {
         return false; // Never write zero/uninitialized custom thresholds.
     }
-    if (keyToAcpiMode(key) == 0)
+    const unsigned char mode = keyToAcpiMode(key);
+    if (mode == 0)
         return false;
-    if (m_source == QLatin1String("dell-acpi")) {
-        const unsigned char mode = keyToAcpiMode(key);
-        if (mode == 0)
-            return false;
-        return m_acpi.setChargeMode(mode, start, stop);
-    }
+    if (m_source == QLatin1String("dell-acpi"))
+        return m_acpi->setChargeMode(mode, start, stop);
     if (m_source == QLatin1String("cctk")) {
         const int code = runCctk({"--PrimaryBattChargeCfg=" + value}, nullptr);
         if (isPasswordBlocked(code)) {
@@ -190,7 +200,7 @@ bool WinChargeHAL::setMode(const QString& value) {
 
 QString WinChargeHAL::sourceName() const {
     if (m_source == QLatin1String("dell-acpi"))
-        return QStringLiteral("dell-acpi (%1)").arg(m_acpi.transport());
+        return QStringLiteral("dell-acpi (%1)").arg(m_acpi->transport());
     return m_source;
 }
 

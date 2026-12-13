@@ -5,6 +5,12 @@ project(dell-toolbox
     DESCRIPTION "Open-source Dell toolbox: thermal control, power management"
     LANGUAGES CXX)
 
+foreach(ver_part ${PROJECT_VERSION_MAJOR} ${PROJECT_VERSION_MINOR} ${PROJECT_VERSION_PATCH})
+    if(ver_part GREATER 65535)
+        message(FATAL_ERROR "Windows VERSIONINFO component overflow: ${PROJECT_VERSION}")
+    endif()
+endforeach()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -26,6 +32,6 @@ qt_standard_project_setup()
 add_subdirectory(src)
 
 include(CTest)
-if(BUILD_TESTING AND DTB_HAL STREQUAL "mock" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()

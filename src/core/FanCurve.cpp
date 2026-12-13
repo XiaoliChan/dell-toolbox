@@ -33,15 +33,9 @@ void FanCurve::setPoints(QList<QPair<int, int>> pts) {
 const QList<QPair<int, int>>& FanCurve::points() const { return m_points; }
 
 bool FanCurve::valid() const {
-    if (m_points.size() < 2)
-        return false;
-    for (int i = 0; i < m_points.size(); ++i) {
-        if (m_points[i].second < 0 || m_points[i].second > 100)
-            return false;
-        if (i > 0 && m_points[i].first <= m_points[i - 1].first)
-            return false;
-    }
-    return true;
+    // setPoints() is the sole mutator and clears m_points on any range or
+    // strict-monotonicity violation, so >= 2 stored points implies validity.
+    return m_points.size() >= 2;
 }
 
 int FanCurve::percentFor(int tempC, bool fallingEdge) const {

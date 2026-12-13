@@ -4,9 +4,30 @@
 #include <QString>
 #include <QVector>
 
+#include <functional>
+
 #include "core/Snapshot.h"
 
 namespace dtb {
+
+// One candidate needs two consecutive, spaced observations. Scheduling and
+// candidate selection stay in the backend; this tracks only evidence.
+class ModeWriteProbe {
+public:
+    enum class Result { Pending, Retained, Rejected };
+    void reset() { m_reads = m_matches = 0; }
+    Result observe(bool matches) {
+        ++m_reads;
+        m_matches = matches ? m_matches + 1 : 0;
+        if (m_matches >= 2)
+            return Result::Retained;
+        return m_reads >= 3 ? Result::Rejected : Result::Pending;
+    }
+
+private:
+    int m_reads = 0;
+    int m_matches = 0;
+};
 
 struct HalFanInfo {
     FanId id = 0;
@@ -33,9 +54,11 @@ public:
     // Whether the machine accepts G-Mode (unknown until the first attempt on
     // the real backend; mocks can preset it). UI uses this for the hint banner.
     virtual bool supportsGMode() { return true; }
-    // Live thermal profile as the firmware reports it right now (DPM's DA
-    // GET). When present, this reflects changes made in AWCC/DPM externally.
+    // Live thermal profile as the firmware reports it right now. When present,
+    // this reflects changes made in AWCC/DPM externally.
     virtual std::optional<ThermalMode> readCurrentProfile() { return std::nullopt; }
+    // One-shot read-only EC GameShift latch query for --doctor (-1 on unsupported/mock).
+    virtual int readGameShiftLatch() { return -1; }
 };
 
 class IBatteryHAL {
@@ -71,8 +94,9 @@ public:
     virtual QString currentMode() = 0;
     virtual bool setMode(const QString& cctkValue) = 0;
     virtual bool available() = 0;
-    // Backend identity for the UI ("dell-acpi", "cctk", "mock").
+    // Backend identity for the UI ("dell-acpi (...)", "cctk", "mock").
     virtual QString sourceName() const { return QStringLiteral("mock"); }
+    virtual QString unavailableReason() const { return {}; }
 };
 
 struct HalSet {
@@ -81,6 +105,8 @@ struct HalSet {
     IGpuHAL* gpu = nullptr;
     ILoadHAL* load = nullptr;
     IChargeThresholdHAL* charge = nullptr;
+    QString systemModel;
+    std::function<bool()> isConflictingAppRunning;
 };
 
 } // namespace dtb

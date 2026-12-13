@@ -1,13 +1,12 @@
 #pragma once
 
-#include <QHash>
-#include <QTimer>
-#include <memory>
-#include <vector>
 #include <QString>
+#include <QTimer>
 #include <QVector>
 
 #include <functional>
+#include <memory>
+#include <vector>
 
 #include "hal/HalInterfaces.h"
 
@@ -44,6 +43,8 @@ public:
     bool gpuWritesSucceed = true;
     bool chargeWritesSucceed = true;
     bool gModeSupported = true;
+    bool awccRunning = false;
+    QString systemModel;
     std::optional<ThermalMode> externalMode; // served by readCurrentProfile
 
     QVector<Write> writes;

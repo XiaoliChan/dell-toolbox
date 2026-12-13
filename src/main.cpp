@@ -1,8 +1,6 @@
 #include <QApplication>
 #include <QIcon>
 #include <QStringList>
-#include <QRegularExpression>
-#include <QTimer>
 #include <cstdio>
 
 #include "core/AppInfo.h"
@@ -10,12 +8,12 @@
 #include "core/Controller.h"
 #include "core/Logger.h"
 #include "ui/MainWindow.h"
+#include "ui/Names.h"
 #include "ui/Theme.h"
 
 #ifdef Q_OS_WIN
 #include <windows.h>
-
-#include <shellapi.h>
+#include <shobjidl_core.h>
 
 #include <string>
 
@@ -23,16 +21,7 @@ namespace {
 // Windows silently drops tray balloons/toasts for Win32 apps without an
 // explicit AppUserModelID. Call it before anything creates a tray icon.
 void ensureAppUserModelId() {
-    using SetAumidFn = long(__stdcall*)(const wchar_t*);
-    HMODULE shell = GetModuleHandleW(L"shell32.dll");
-    if (!shell)
-        shell = LoadLibraryW(L"shell32.dll");
-    if (!shell)
-        return;
-    const auto set = reinterpret_cast<SetAumidFn>(
-        reinterpret_cast<void*>(GetProcAddress(shell, "SetCurrentProcessExplicitAppUserModelID")));
-    if (set)
-        set(L"dtb.delltoolbox");
+    SetCurrentProcessExplicitAppUserModelID(L"dtb.delltoolbox");
 }
 
 // Register a friendly display name and icon for the toast source. Without
@@ -72,9 +61,6 @@ void attachParentConsole() {
 #endif
 
 #ifdef DTB_HAL_WIN
-#include "hal/win/WinChargeHAL.h"
-#include "hal/win/WinThermalHAL.h"
-#include "hal/win/WmiConnection.h"
 #include "hal/win/WinHalFactory.h"
 #else
 #include "hal/mock/MockHal.h"
@@ -83,7 +69,6 @@ void attachParentConsole() {
 namespace {
 void printDoctor() {
 #ifdef DTB_HAL_WIN
-    // One-shot hardware triage; builds its own backend set.
     auto halOwner = dtb::win::createHalSet();
     const auto pass = [](bool ok, const char* name, const QString& note = {}) {
         std::printf("  %-24s: %s%s\n", name, ok ? "PASS" : "FAIL",
@@ -99,82 +84,37 @@ void printDoctor() {
     }
     pass(isAdmin, "administrator");
     const bool thermalOk = halOwner.set.thermal && halOwner.set.thermal->available();
-    int fanCount = 0;
-    if (thermalOk)
-        fanCount = halOwner.set.thermal->enumerateFans().size();
+    const int fanCount = thermalOk ? halOwner.set.thermal->enumerateFans().size() : 0;
     pass(thermalOk && fanCount > 0, "thermal (AWCC WMI)",
          thermalOk ? QStringLiteral("fans: %1").arg(fanCount) : QStringLiteral("WMI class missing"));
     if (thermalOk) {
-        // Live readback of what the firmware says is active right now (G-Mode
-        // set in AWCC must show up here - if it does not, send us the log).
         const auto cur = halOwner.set.thermal->readCurrentProfile();
-        const char* modeName = "unknown (no readback)";
-        if (cur) {
-            switch (*cur) {
-            case dtb::ThermalMode::Quiet:
-                modeName = "Quiet";
-                break;
-            case dtb::ThermalMode::Cool:
-                modeName = "Cool";
-                break;
-            case dtb::ThermalMode::Balanced:
-                modeName = "Balanced";
-                break;
-            case dtb::ThermalMode::Performance:
-                modeName = "Performance";
-                break;
-            case dtb::ThermalMode::GMode:
-                modeName = "G-Mode";
-                break;
-            case dtb::ThermalMode::Custom:
-                modeName = "Custom";
-                break;
-            }
-        }
-        std::printf("  %-24s: %s\n", "current thermal profile", modeName);
-        if (auto* th = dynamic_cast<dtb::win::WinThermalHAL*>(halOwner.set.thermal))
-            std::printf("  %-24s: %d\n", "game shift latch", th->rawGameShiftOp(2));
+        const QByteArray modeUtf8 =
+            cur ? dtb::ui::thermalModeName(*cur).toUtf8() : QByteArrayLiteral("unknown (no readback)");
+        std::printf("  %-24s: %s\n", "current thermal profile", modeUtf8.constData());
+        std::printf("  %-24s: %d\n", "game shift latch", halOwner.set.thermal->readGameShiftLatch());
     }
     pass(halOwner.set.battery && halOwner.set.battery->available(), "battery (WMI)");
     pass(halOwner.set.gpu && halOwner.set.gpu->available(), "gpu (NVAPI)");
     pass(halOwner.set.load && halOwner.set.load->cpuLoadPercent() >= 0, "load (PDH)");
-    auto* charge = dynamic_cast<dtb::win::WinChargeHAL*>(halOwner.charge.get());
-    pass(halOwner.set.charge && halOwner.set.charge->available(), "charging modes",
-         charge ? charge->sourceName() : QString());
-    if (charge && !charge->available())
-        std::printf("    reason: %s\n", charge->unavailableReason().toUtf8().constData());
+    auto* charge = halOwner.set.charge;
+    pass(charge && charge->available(), "charging modes", charge ? charge->sourceName() : QString());
+    if (charge && !charge->available()) {
+        const QString reason = charge->unavailableReason();
+        if (!reason.isEmpty())
+            std::printf("    reason: %s\n", reason.toUtf8().constData());
+    }
     if (charge && charge->available()) {
-        // What the firmware says the battery is doing right now (what official
-        // DPM set - if this shows "unknown", send us the log).
         const QString cur = charge->currentMode();
         std::printf("  %-24s: %s\n", "current charging mode",
                     cur.isEmpty() ? "unknown (no readback)" : cur.toUtf8().constData());
     }
-    {
-        // Root\WMI inventory: which Dell/battery classes does this machine expose?
-        dtb::win::WmiConnection wmi(L"root\\wmi");
-        QStringList classes;
-        wmi.execQuery(L"root\\wmi", L"SELECT * FROM meta_class", [&](IWbemClassObject* obj) {
-            VARIANT v;
-            VariantInit(&v);
-            if (SUCCEEDED(obj->Get(L"__CLASS", 0, &v, nullptr, nullptr)) && v.vt == VT_BSTR && v.bstrVal) {
-                const QString n = QString::fromWCharArray(v.bstrVal, SysStringLen(v.bstrVal));
-                if (n.contains(QLatin1String("Battery"), Qt::CaseInsensitive)
-                    || n.contains(QLatin1String("Charge"), Qt::CaseInsensitive)
-                    || n.contains(QLatin1String("Thermal"), Qt::CaseInsensitive)
-                    || n == QLatin1String("BFn") || n == QLatin1String("BDat")
-                    || n == QLatin1String("WMI_Query") || n.contains(QLatin1String("AWCC")))
-                    classes.append(n);
-            }
-            VariantClear(&v);
-        });
-        classes.sort();
-        std::printf("  root\\WMI classes (battery/charge/thermal)\n");
-        for (const QString& n : classes)
-            std::printf("    %s\n", n.toUtf8().constData());
-        if (classes.isEmpty())
-            std::printf("    (none matched)\n");
-    }
+    const QStringList classes = dtb::win::queryRelevantWmiClasses(halOwner);
+    std::printf("  root\\WMI classes (battery/charge/thermal)\n");
+    for (const QString& n : classes)
+        std::printf("    %s\n", n.toUtf8().constData());
+    if (classes.isEmpty())
+        std::printf("    (none matched)\n");
     std::fflush(stdout);
 #else
     std::printf("doctor: mock backend\n");
@@ -182,7 +122,7 @@ void printDoctor() {
     std::printf("  battery              : SKIPPED (mock)\n");
     std::printf("  gpu (NVAPI)          : SKIPPED (mock)\n");
     std::printf("  load (PDH)           : SKIPPED (mock)\n");
-    std::printf("  charge (cctk)        : SKIPPED (mock)\n");
+    std::printf("  charging modes       : SKIPPED (mock)\n");
     std::printf("  administrator        : SKIPPED (mock)\n");
 #endif
 }
@@ -202,41 +142,22 @@ int main(int argc, char* argv[]) {
     QApplication::setOrganizationName(dtb::app::kId);
     const QStringList args = app.arguments();
 
-    if (args.contains("--version")) {
+    if (args.contains(QStringLiteral("--version"))) {
         std::printf("%s %s\n", dtb::app::kName, dtb::app::kVersion);
         return 0;
     }
-    if (args.contains("--doctor")) {
+    if (args.contains(QStringLiteral("--doctor"))) {
         printDoctor();
         return 0;
     }
-#ifdef DTB_HAL_WIN
-    // Diagnostic: observe/clear the EC game-shift latch. --gshift=2 reads;
-    // --gshift=0 / --gshift=1 send one op then read back.
-    for (const QString& a : args) {
-        if (a.startsWith(QStringLiteral("--gshift="))) {
-            bool ok = false;
-            const int op = a.mid(9).toInt(&ok);
-            if (!ok)
-                return 2;
-            auto halOwner = dtb::win::createHalSet();
-            auto* th = dynamic_cast<dtb::win::WinThermalHAL*>(halOwner.set.thermal);
-            if (!th) {
-                std::printf("thermal HAL unavailable\n");
-                return 2;
-            }
-            std::printf("GameShiftStatus op %d -> %d\n", op, th->rawGameShiftOp(op));
-            if (op != 2)
-                std::printf("latch now: %d\n", th->rawGameShiftOp(2));
-            return 0;
-        }
-    }
-#endif
 
     // Portable build: everything lives next to the executable.
     const QString base = QApplication::applicationDirPath();
-    dtb::Logger::init(base + "/dell-toolbox.log",
-                      args.contains("--verbose") ? dtb::Logger::debug : dtb::Logger::info);
+    const bool verbose = args.contains(QStringLiteral("--verbose"));
+    dtb::Logger::init(base + "/dell-toolbox.log", verbose ? dtb::Logger::debug : dtb::Logger::info);
+    dtb::ConfigStore config(base + "/dell-toolbox.ini");
+    if (!verbose)
+        dtb::Logger::setLevel(static_cast<dtb::Logger::Level>(config.loadLogLevel()));
     dtbLog(info) << dtb::app::kName << dtb::app::kVersion << "starting";
 
 #ifdef DTB_HAL_WIN
@@ -271,53 +192,21 @@ int main(int argc, char* argv[]) {
 #endif
 
     dtbLog(info) << "HAL ready";
-    dtb::ConfigStore config(base + "/dell-toolbox.ini");
     dtb::Controller controller(hal, &config);
     dtbLog(info) << "controller ready";
     dtb::ui::applyTheme(app);
     app.setWindowIcon(QIcon(QStringLiteral(":/res/icon-256.png")));
     dtb::ui::MainWindow window(hal, &controller, &config);
     dtbLog(info) << "ui ready";
-    for (const QString& a : args) {
-        if (a.startsWith(QStringLiteral("--window-size="))) {
-            const QRegularExpression sizeRe("^--window-size=(\\d+)x(\\d+)$");
-            const auto sm = sizeRe.match(a);
-            if (sm.hasMatch())
-                window.resize(sm.captured(1).toInt(), sm.captured(2).toInt());
-        }
-    }
+
     // Start minimized when requested via flag or the Settings toggle: keep the
     // window hidden (tray-only), matching the "Start minimized to tray" label
     // and the old --minimized behavior. showMinimized() would park a live
     // taskbar button instead; the tray's double-click showNormal() restores.
-    const bool startMinimized = args.contains("--minimized") || config.loadStartMinimized();
+    const bool startMinimized = args.contains(QStringLiteral("--minimized")) || config.loadStartMinimized();
     if (!startMinimized)
         window.show();
     controller.start(1000);
-
-#ifndef Q_OS_WIN
-    // Dev-only visual check: render the window to a PNG and exit (mock HAL).
-    for (const QString& a : args) {
-        if (a.startsWith(QStringLiteral("--screenshot-test"))) {
-            const QString path = a.contains(QLatin1Char('=')) ? a.mid(a.indexOf(QLatin1Char('=')) + 1)
-                                                              : QStringLiteral("/tmp/dtb-ui.png");
-            int page = 0;
-            const QString argName = a.section(QLatin1Char('='), 0, 0);
-            const auto pm = QRegularExpression("^--screenshot-test(\\d*)$").match(argName);
-            if (pm.hasMatch() && !pm.captured(1).isEmpty())
-                page = pm.captured(1).toInt();
-            QTimer::singleShot(2600, &app, [&app, &window, path, page] {
-                if (page > 0)
-                    window.showPageForScreenshot(page);
-                QTimer::singleShot(250, &app, [&window, path] {
-                    window.grab().save(path);
-                    QApplication::exit(0);
-                });
-            });
-            break;
-        }
-    }
-#endif
 
     const int rc = app.exec();
     controller.stop();

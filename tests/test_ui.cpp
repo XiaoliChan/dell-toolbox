@@ -1,21 +1,20 @@
-#include <QtTest>
 #include <QAbstractItemView>
-#include <QTemporaryDir>
 #include <QProcess>
-#include <QDir>
+#include <QTemporaryDir>
+#include <QtTest>
+
 #include "hal/mock/MockHal.h"
 #include "ui/Theme.h"
-#include "ui/pages/PerformancePage.h"
-#include "ui/pages/ThermalPage.h"
 #include "ui/pages/BatteryPage.h"
+#include "ui/pages/PerformancePage.h"
 #include "ui/pages/SettingsPage.h"
+#include "ui/pages/ThermalPage.h"
 
 namespace dtb::ui {
 class UiRegressionTest : public QObject {
     Q_OBJECT
-    static void settleReadQueries(QWidget& page) {
-        // Constructors only query /list. Finish before page destruction.
-        for (auto* process : page.findChildren<QProcess*>()) {
+    static void settleReadQueries(QObject& owner) {
+        for (auto* process : owner.findChildren<QProcess*>()) {
             if (!process->waitForFinished(10000)) {
                 process->kill();
                 process->waitForFinished(1000);
@@ -23,10 +22,12 @@ class UiRegressionTest : public QObject {
         }
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
+
 private slots:
     void initTestCase() {
         applyTheme(*qobject_cast<QApplication*>(qApp));
     }
+
     void popupFlags() {
         QWidget root;
         QComboBox combo(&root);
@@ -35,6 +36,7 @@ private slots:
         QVERIFY(combo.view()->window()->testAttribute(Qt::WA_TranslucentBackground));
         QVERIFY(combo.view()->window()->windowFlags().testFlag(Qt::FramelessWindowHint));
     }
+
     void powerPlanRefreshPreservesPopup() {
         QTemporaryDir dir;
         ConfigStore cfg(dir.filePath("test.ini"));
@@ -43,7 +45,7 @@ private slots:
         Controller controller(hal, &cfg);
         controller.setPowerCfgProgram(QString::fromUtf8(DTB_FAKE_POWERCFG_PATH));
         PerformancePage page(hal, &controller, &cfg);
-        settleReadQueries(page);
+        settleReadQueries(controller);
         softenComboPopups(&page);
         QVector<PowerPlanEntry> plans{{"a", "Balanced"}, {"b", "High performance"}};
         page.updatePowerPlans(plans, "a");
@@ -52,12 +54,11 @@ private slots:
         page.m_planCombo->view()->setCurrentIndex(page.m_planCombo->model()->index(1, 0));
         page.updatePowerPlans(plans, "a");
         QCOMPARE(page.m_planCombo->view()->currentIndex().row(), 1);
-        page.grab().save(QDir::temp().filePath(QStringLiteral("dell-toolbox-performance-review.png")));
-        page.m_planCombo->view()->window()->grab().save(QDir::temp().filePath(QStringLiteral("dell-toolbox-popup-review.png")));
         page.m_planCombo->hidePopup();
         page.updatePowerPlans(plans, "B");
         QCOMPARE(page.m_planCombo->currentData().toString(), QString("b"));
     }
+
     void draftsDoNotActivateOverride() {
         QTemporaryDir dir;
         ConfigStore cfg(dir.filePath("test.ini"));
@@ -67,12 +68,12 @@ private slots:
         Controller controller(hal, &cfg);
         controller.setPowerCfgProgram(QString::fromUtf8(DTB_FAKE_POWERCFG_PATH));
         PerformancePage page(hal, &controller, &cfg);
-        settleReadQueries(page);
+        settleReadQueries(controller);
         page.m_saveProfile->click();
-        QVERIFY(controller.manualProfileName().isEmpty());
         QVERIFY(page.m_activeLabel->text().contains("not applied"));
         QVERIFY(mock.writes.isEmpty());
     }
+
     void sceneUnitsAndReset() {
         QTemporaryDir dir;
         ConfigStore cfg(dir.filePath("test.ini"));
@@ -81,7 +82,7 @@ private slots:
         Controller controller(hal, &cfg);
         controller.setPowerCfgProgram(QString::fromUtf8(DTB_FAKE_POWERCFG_PATH));
         ThermalPage page(hal, &controller, &cfg);
-        settleReadQueries(page);
+        settleReadQueries(controller);
         QComboBox* unit = nullptr;
         for (auto* combo : page.findChildren<QComboBox*>())
             if (combo->count() == 2 && combo->itemText(1) == "min") { unit = combo; break; }
@@ -101,6 +102,7 @@ private slots:
         QCOMPARE(spin->maximum(), 600);
         QCOMPARE(unit->property("wasMin").toBool(), false);
     }
+
     void failedChargeWriteRestoresRadio() {
         QTemporaryDir dir;
         ConfigStore cfg(dir.filePath("test.ini"));
@@ -121,7 +123,7 @@ private slots:
         QVERIFY(!standard->isChecked());
     }
 };
-}
+} // namespace dtb::ui
 using dtb::ui::UiRegressionTest;
 QTEST_MAIN(UiRegressionTest)
 #include "test_ui.moc"

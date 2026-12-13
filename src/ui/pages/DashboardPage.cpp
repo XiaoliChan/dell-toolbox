@@ -1,14 +1,9 @@
 #include "ui/pages/DashboardPage.h"
 
 #include <QHBoxLayout>
-#include <QStyle>
 #include <QPushButton>
+#include <QStyle>
 #include <QVBoxLayout>
-
-#ifdef DTB_HAL_WIN
-#include "hal/win/AwccConflict.h"
-#include "hal/win/WinSystemInfo.h"
-#endif
 
 #include "ui/Names.h"
 #include "ui/Theme.h"
@@ -39,7 +34,6 @@ DashboardPage::DashboardPage(HalSet hal, Controller* controller, ConfigStore* co
 
     connect(controller, &Controller::snapshotUpdated, this, &DashboardPage::onSnapshot);
     connect(controller, &Controller::thermalModeChanged, this, &DashboardPage::onThermalModeChanged);
-    connect(controller, &Controller::activePolicyChanged, this, &DashboardPage::onPolicyChanged);
     connect(controller, &Controller::chargingModeChanged, this, &DashboardPage::onChargingModeChanged);
 }
 
@@ -62,7 +56,6 @@ void DashboardPage::setAwccPaused(bool paused) {
 
 QWidget* DashboardPage::buildHeaderCard() {
     auto* card = new Card(QString(), this);
-    card->headerLayout()->itemAt(0)->widget()->hide(); // no title on the banner
 
     auto* identity = new QWidget(card);
     auto* il = new QVBoxLayout(identity);
@@ -86,11 +79,8 @@ QWidget* DashboardPage::buildHeaderCard() {
     }
     card->headerLayout()->addWidget(m_statusChip);
 
-#ifdef DTB_HAL_WIN
-    const QString model = dtb::win::systemModel();
-    if (!model.isEmpty())
-        m_model->setText(QStringLiteral("Dell %1").arg(model));
-#endif
+    if (!m_hal.systemModel.isEmpty())
+        m_model->setText(QStringLiteral("Dell %1").arg(m_hal.systemModel));
     return card;
 }
 
@@ -289,36 +279,9 @@ void DashboardPage::applyTempStats(QLabel* big, QLabel* chip, QLabel* high, QLab
 void DashboardPage::onSnapshot(const SystemSnapshot& s) {
     // Chips mirror the live controller state every tick - no signal
     // dependency, so they can never be stuck on '-'.
-    QString thermalName;
-    switch (m_controller->baseline()->mode()) {
-    case ThermalMode::Quiet:
-        thermalName = tr("Quiet");
-        break;
-    case ThermalMode::Cool:
-        thermalName = tr("Cool");
-        break;
-    case ThermalMode::Balanced:
-        thermalName = tr("Optimized");
-        break;
-    case ThermalMode::Performance:
-        thermalName = tr("Ultra Performance");
-        break;
-    case ThermalMode::GMode:
-        thermalName = tr("G-Mode");
-        break;
-    case ThermalMode::Custom:
-        thermalName = tr("Custom");
-        break;
-    }
-    m_thermalChip->setText(thermalName);
-    // Policy chip: who is driving the hardware right now.
-    //  - monitor mode (AWCC running): AWCC owns the writes, our loop is
-    //    read-only - say so instead of an empty name
-    //  - a named power profile applied and unexpired: show its name
-    //  - otherwise: the active policy-chain layer
-    // The chip shows the WINDOWS POWER PLAN the profile mapping drives
-    // (Balanced / High performance / a custom plan's name) - the thing users
-    // actually correlate with each thermal profile.
+    m_thermalChip->setText(thermalModeName(m_controller->baseline()->mode()));
+    // Power plan chip: shows "AWCC (monitor)" when passive without an owned
+    // plan, otherwise the active Windows power plan name.
     const QString plan = m_controller->activePlanName();
     m_policyChip->setText(m_controller->passive() && plan.isEmpty() ? tr("AWCC (monitor)")
                                                                     : (plan.isEmpty() ? QStringLiteral("-") : plan));
@@ -401,32 +364,7 @@ void DashboardPage::onSnapshot(const SystemSnapshot& s) {
 
 void DashboardPage::onThermalModeChanged(ThermalMode mode, bool external) {
     Q_UNUSED(external);
-    QString name;
-    switch (mode) {
-    case ThermalMode::Quiet:
-        name = tr("Quiet");
-        break;
-    case ThermalMode::Cool:
-        name = tr("Cool");
-        break;
-    case ThermalMode::Balanced:
-        name = tr("Optimized");
-        break;
-    case ThermalMode::Performance:
-        name = tr("Ultra Performance");
-        break;
-    case ThermalMode::GMode:
-        name = tr("G-Mode");
-        break;
-    case ThermalMode::Custom:
-        name = tr("Custom");
-        break;
-    }
-    m_thermalChip->setText(name);
-}
-
-void DashboardPage::onPolicyChanged(const QString& policy) {
-    m_policyChip->setText(policy);
+    m_thermalChip->setText(thermalModeName(mode));
 }
 
 void DashboardPage::onChargingModeChanged(const QString& mode) {

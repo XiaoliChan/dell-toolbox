@@ -21,7 +21,6 @@ public:
 private slots:
     void onSnapshot(const SystemSnapshot& snapshot);
     void onThermalModeChanged(ThermalMode mode, bool external);
-    void onPolicyChanged(const QString& policy);
     void onChargingModeChanged(const QString& mode);
 
 private:

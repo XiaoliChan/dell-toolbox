@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QString>
+
+#include <memory>
 #include <vector>
 
 #include "hal/win/DpmServiceClient.h"
@@ -9,8 +11,7 @@
 namespace dtb::win {
 
 // Dell ACPI-WMI calling interface ("DA" channel) — the same path Dell Power
-// Manager uses. Protocol (recovered from DPM 3.18.0 binaries, see
-// docs/awcc-analysis/02-oc-semantics.md §6):
+// Manager uses. Protocol (see docs/hardware-protocol.md §2):
 //   root\wmi WMI_Query.QDATA  -> 16-byte descriptor: "DELL", " WMI", version,
 //                                buffer length
 //   root\wmi BDat instance with Bytes = call buffer, passed as the Data
@@ -18,6 +19,7 @@ namespace dtb::win {
 //   "ACPI\PNP0C14\0_0"; the returned Bytes hold the BIOS response.
 class DellAcpiChannel {
 public:
+    explicit DellAcpiChannel(std::shared_ptr<WmiConnection> wmi = nullptr);
     // Battery charge-mode byte values used inside the DA buffer.
     enum ChargeMode : unsigned char {
         ChargeStandard = 1,
@@ -73,9 +75,10 @@ public:
     bool setChargeMode(unsigned char mode, unsigned char start = 0, unsigned char stop = 0);
 
 private:
-    WmiConnection m_wmi{L"root\\wmi"};
+    std::shared_ptr<WmiConnection> m_wmi;
     DpmServiceClient m_service;
     QString m_transport;
+    bool m_initialized = false;
     bool m_valid = false;
     int m_bufferLength = 128;
 };

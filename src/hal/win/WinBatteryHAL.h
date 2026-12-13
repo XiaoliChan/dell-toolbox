@@ -1,6 +1,9 @@
 #pragma once
 
+#include <memory>
+
 #include "core/Snapshot.h"
+#include "hal/HalInterfaces.h"
 #include "hal/win/WmiConnection.h"
 
 namespace dtb::win {
@@ -10,13 +13,15 @@ namespace dtb::win {
 // source Dell Power Manager-style tools use on G-series.
 class WinBatteryHAL : public IBatteryHAL {
 public:
-    WinBatteryHAL();
+    explicit WinBatteryHAL(std::shared_ptr<WmiConnection> wmi = nullptr);
 
     BatteryInfo read() override;
     bool available() override;
 
 private:
-    WmiConnection m_wmi; // ROOT\WMI
+    std::shared_ptr<WmiConnection> m_wmi; // ROOT\WMI
+    bool m_cycleCountProbed = false;
+    int m_cachedCycleCount = -1;
 };
 
 } // namespace dtb::win

@@ -1,11 +1,9 @@
 #include "ui/widgets/FanCurveEditor.h"
 
 #include <QContextMenuEvent>
-#include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QVBoxLayout>
 
 #include "ui/Theme.h"
 

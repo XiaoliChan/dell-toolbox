@@ -32,9 +32,11 @@ public:
     static QString normalizeProcessName(const QString& pathOrName);
 
 private:
+    void rebuildNormalizedProcesses();
     QString matchProcess(const QString& normalized) const;
 
     SceneParams m_params;
+    QStringList m_normalizedProcesses;
     bool m_inScene = false;
     int m_streak = 0; // consecutive ticks satisfying (or violating) the edge condition
     QString m_trigger;

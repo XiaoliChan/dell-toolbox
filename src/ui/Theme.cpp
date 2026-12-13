@@ -23,8 +23,6 @@ QMainWindow { background: #0d0e11; }
 QWidget#sidebar { background: #101116; border-right: 1px solid #1f2127; }
 QLabel { background: transparent; }
 QLabel#pageTitle { font-size: 21px; font-weight: 800; color: #ffffff; }
-QLabel#appTitle { font-size: 13px; font-weight: 800; color: #ffffff; }
-QLabel#appVersion { font-size: 11px; color: #62666e; }
 QLabel#brandText { color: #ffffff; font-size: 17px; font-weight: 800; letter-spacing: 0.3px; }
 QLabel#cardValue { font-size: 24px; font-weight: 800; color: #ffffff; }
 QLabel#cardCaption { font-size: 11px; font-weight: 600; color: #62666e; }
@@ -50,9 +48,8 @@ QListWidget#profileList::item:selected { background: #4f8cff; color: #ffffff; }
 
 QFrame#card { background: #15161b; border: 1px solid #1f2127; border-radius: 14px; }
 QLabel#cardTitle { font-size: 14px; font-weight: 700; color: #e9ebee; background: transparent; }
-QLabel#chip { border-radius: 10px; padding: 4px 12px; font-size: 11px; font-weight: 700; background: #12233c; color: #6a9dff; }
+QLabel#chip, QLabel#chipInfo { border-radius: 10px; padding: 4px 12px; font-size: 11px; font-weight: 700; background: #12233c; color: #6a9dff; }
 QLabel#chipGood { border-radius: 10px; padding: 4px 12px; font-size: 11px; font-weight: 700; background: #12331f; color: #4ade80; }
-QLabel#chipInfo { border-radius: 10px; padding: 4px 12px; font-size: 11px; font-weight: 700; background: #12233c; color: #6a9dff; }
 QLabel#chipWarn { border-radius: 10px; padding: 4px 12px; font-size: 11px; font-weight: 700; background: #3a3013; color: #ffd166; }
 QLabel#chipBad { border-radius: 10px; padding: 4px 12px; font-size: 11px; font-weight: 700; background: #3b1a1a; color: #ff5d5d; }
 QLabel#statValue { font-size: 26px; font-weight: 800; color: #ffffff; }

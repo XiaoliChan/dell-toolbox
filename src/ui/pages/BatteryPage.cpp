@@ -160,7 +160,6 @@ QWidget* BatteryPage::buildModesCard() {
     layout->addStretch(1);
     box->setEnabled(!m_controller->passive());
     m_modesCard = box;
-    m_modesLayout = layout;
     return box;
 }
 

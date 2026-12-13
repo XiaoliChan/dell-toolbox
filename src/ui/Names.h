@@ -3,7 +3,27 @@
 #include <QCoreApplication>
 #include <QString>
 
+#include "core/Snapshot.h"
+
 namespace dtb::ui {
+
+inline QString thermalModeName(ThermalMode mode) {
+    switch (mode) {
+    case ThermalMode::Quiet:
+        return QCoreApplication::translate("Names", "Quiet");
+    case ThermalMode::Cool:
+        return QCoreApplication::translate("Names", "Cool");
+    case ThermalMode::Balanced:
+        return QCoreApplication::translate("Names", "Optimized");
+    case ThermalMode::Performance:
+        return QCoreApplication::translate("Names", "Ultra Performance");
+    case ThermalMode::GMode:
+        return QCoreApplication::translate("Names", "G-Mode");
+    case ThermalMode::Custom:
+        return QCoreApplication::translate("Names", "Custom");
+    }
+    return QCoreApplication::translate("Names", "Optimized");
+}
 
 // Human-readable names for firmware charging-mode keys (adaptive/standard/...
 // as returned by IChargeThresholdHAL::currentMode).

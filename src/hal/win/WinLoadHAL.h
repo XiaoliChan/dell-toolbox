@@ -6,8 +6,8 @@
 
 namespace dtb::win {
 
-// CPU load via PDH with localized counter names, foreground process via the
-// Win32 window/process APIs.
+// CPU load via PDH English counter path, foreground process via Win32
+// window/process APIs.
 class WinLoadHAL : public ILoadHAL {
 public:
     WinLoadHAL();

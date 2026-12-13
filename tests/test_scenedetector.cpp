@@ -1,7 +1,6 @@
 #include <QtTest>
 
 #include "core/SceneDetector.h"
-#include "core/ScenePolicy.h"
 
 using namespace dtb;
 
@@ -35,7 +34,7 @@ private slots:
         d.onTick(snap(50));
         for (int i = 0; i < 4; ++i)
             d.onTick(snap(62));
-        QVERIFY(!d.inScene()); // 4 consecutive only, debounce is 10
+        QVERIFY(!d.inScene());
     }
 
     void exitsAfterFallBelowExitThreshold() {
@@ -60,46 +59,29 @@ private slots:
         QVERIFY(d.inScene());
     }
 
-    void processMatchEntersScene() {
+    void processMatchEntersAndSustainsScene() {
         SceneParams p;
-        p.gameProcesses = {"game.exe"};
-        SceneDetector d(p);
-        for (int i = 0; i < 10; ++i)
-            d.onTick(snap(0, "C:/x/Game.EXE")); // case + path ignored
-        QVERIFY(d.inScene());
-        QCOMPARE(d.trigger(), QStringLiteral("process:game.exe"));
-    }
-
-    void processMatchSustainsScene() {
-        SceneParams p;
-        p.gameProcesses = {"game.exe"};
+        p.gameProcesses = {"  game.exe  "};
         SceneDetector d(p);
         for (int i = 0; i < 10; ++i)
             d.onTick(snap(0, "C:/x/Game.EXE"));
+        QVERIFY(d.inScene());
+        QCOMPARE(d.trigger(), QStringLiteral("process:game.exe"));
         for (int i = 0; i < 100; ++i)
             d.onTick(snap(0, "game.exe"));
         QVERIFY(d.inScene());
     }
 
-    void policyFollowsDetector() {
+    void disablingImmediatelyExitsScene() {
         SceneDetector d(SceneParams{});
-        SceneProfile prof;
-        prof.cpuPl1W = 50;
-        prof.cpuPl2W = 70;
-        prof.gpuPptW = 90;
-        ScenePolicy p(&d, prof);
-
-        SystemSnapshot s;
-        QVERIFY(!p.active(s));
         for (int i = 0; i < 10; ++i)
-            d.onTick(snap(62));
-        QVERIFY(p.active(s));
-
-        const ControlTargets t = p.compute(s);
-        QCOMPARE(t.mode.value_or(ThermalMode::Balanced), ThermalMode::GMode);
-        QCOMPARE(t.cpuPl1W.value_or(0), 50);
-        QCOMPARE(t.cpuPl2W.value_or(0), 70);
-        QCOMPARE(t.gpuPptW.value_or(0), 90);
+            d.onTick(snap(80));
+        QVERIFY(d.inScene());
+        SceneParams disabled = d.params();
+        disabled.enabled = false;
+        d.setParams(disabled);
+        QVERIFY(!d.inScene());
+        QVERIFY(d.trigger().isEmpty());
     }
 };
 

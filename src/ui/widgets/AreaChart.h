@@ -14,7 +14,6 @@ public:
     explicit AreaChart(QWidget* parent = nullptr);
 
     void push(int value);
-    void setMaxValue(int max) { m_max = qMax(1, max); }
 
 protected:
     void paintEvent(QPaintEvent* event) override;

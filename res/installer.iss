@@ -6,7 +6,7 @@
 #define AppName "Dell Toolbox"
 #define AppExe "dell-toolbox.exe"
 #ifndef AppVersion
-#define AppVersion "1.0"
+#define AppVersion "0.0.0-dev"
 #endif
 #ifndef StageDir
 #define StageDir "stage\dell-toolbox"

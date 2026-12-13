@@ -53,14 +53,6 @@ QWidget* SettingsPage::buildGeneralCard() {
         startMin->setText(on ? tr("Enabled") : tr("Disabled"));
         m_config->saveStartMinimized(on);
     });
-    // Reset to defaults clears this flag too; re-sync the toggle instead of
-    // leaving a stale Enabled/Disabled state on the button.
-    connect(m_controller, &Controller::configReloaded, startMin, [this, startMin] {
-        const bool on = m_config->loadStartMinimized();
-        QSignalBlocker block(startMin);
-        startMin->setChecked(on);
-        startMin->setText(on ? tr("Enabled") : tr("Disabled"));
-    });
 
     auto* planSyncLabel = new QLabel(tr("Thermal profiles switch the Windows power plan"), box);
     auto* planSync = new QPushButton(m_config->loadPowerPlanSync() ? tr("Enabled") : tr("Disabled"), box);
@@ -81,16 +73,17 @@ QWidget* SettingsPage::buildGeneralCard() {
     connect(takeControl, &QPushButton::toggled, this, [this, takeControl](bool on) {
         takeControl->setText(on ? tr("Enabled") : tr("Disabled"));
         m_config->saveForceControl(on);
-        m_controller->setForceControl(on);
+        m_controller->notifyCoexistenceChanged();
     });
 
-    connect(m_controller, &Controller::configReloaded, this, [this, autostart, planSync, takeControl] {
+    connect(m_controller, &Controller::configReloaded, this, [this, autostart, startMin, planSync, takeControl] {
         const auto sync = [](QPushButton* button, bool on) {
             const QSignalBlocker block(button);
             button->setChecked(on);
             button->setText(on ? tr("Enabled") : tr("Disabled"));
         };
         sync(autostart, m_config->loadAutostart());
+        sync(startMin, m_config->loadStartMinimized());
         sync(planSync, m_config->loadPowerPlanSync());
         sync(takeControl, m_config->loadForceControl());
     });
@@ -98,7 +91,7 @@ QWidget* SettingsPage::buildGeneralCard() {
     auto* logLabel = new QLabel(tr("Log level"), box);
     m_logLevel = new QComboBox(box);
     m_logLevel->addItems({tr("Debug"), tr("Info"), tr("Warning"), tr("Error")});
-    m_logLevel->setCurrentIndex(qBound(0, m_config->loadLogLevel(), 3));
+    m_logLevel->setCurrentIndex(m_config->loadLogLevel());
     connect(m_logLevel, &QComboBox::currentIndexChanged, this, &SettingsPage::onLogLevelChanged);
 
     auto* resetLabel = new QLabel(tr("Configuration"), box);

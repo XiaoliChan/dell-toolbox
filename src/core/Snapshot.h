@@ -12,7 +12,7 @@ using FanId = int;    // AWCC fan ids: 0x31-0x63 (0x33 = CPU, 0x32 = GPU on G3 3
 using SensorId = int; // AWCC sensor ids: 0x01-0x30 (0x01 = CPU, 0x06 = GPU on G3 3590)
 
 // AWCC thermal profiles (tcc-g15 WMI doc): USTT variants are what AWCC shows
-// on G-series (Quiet/Cool/Balanced/Performance); GMode exists on G15+ only.
+// on G-series (Quiet/Cool/Balanced/Performance); GMode exists on G-series with GameShift.
 enum class ThermalMode { Quiet, Cool, Balanced, Performance, GMode, Custom };
 
 struct SensorReading {
@@ -72,33 +72,10 @@ struct SystemSnapshot {
     }
 };
 
-// What the controller should apply this tick. Fields set by the
-// highest-priority active policy win; the rest fall through to lower ones.
+// Hardware targets computed for the current control tick.
 struct ControlTargets {
     std::optional<ThermalMode> mode;
     QHash<FanId, int> fanPercent;
-    std::optional<int> cpuPl1W;
-    std::optional<int> cpuPl2W;
-    std::optional<int> gpuPptW;
-
-    bool any() const {
-        return mode.has_value() || !fanPercent.isEmpty() || cpuPl1W.has_value()
-            || cpuPl2W.has_value() || gpuPptW.has_value();
-    }
-
-    // Fields `hi` sets override ours; fields it leaves unset are kept.
-    void mergeFrom(const ControlTargets& hi) {
-        if (hi.mode)
-            mode = hi.mode;
-        for (auto it = hi.fanPercent.constBegin(); it != hi.fanPercent.constEnd(); ++it)
-            fanPercent.insert(it.key(), it.value());
-        if (hi.cpuPl1W)
-            cpuPl1W = hi.cpuPl1W;
-        if (hi.cpuPl2W)
-            cpuPl2W = hi.cpuPl2W;
-        if (hi.gpuPptW)
-            gpuPptW = hi.gpuPptW;
-    }
 };
 
 } // namespace dtb

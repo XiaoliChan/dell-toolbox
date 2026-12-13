@@ -41,10 +41,7 @@ constexpr int kStdSize = 44;
 constexpr unsigned short kClassThermal = 17;
 constexpr unsigned short kSelectorUstt = 19;
 constexpr unsigned int kUsttGet = 0; // cbArg1 command: 0 = get tables
-constexpr unsigned int kUsttSet = 1; // cbArg1 command: 1 = set mode
 
-constexpr int kSetHeaderSize = 44;
-constexpr int kGetHeaderSize = 44;
 constexpr unsigned int kRequestMarker = 0xFFFFFFFDu;
 constexpr unsigned short kClassBattery = 8;
 constexpr unsigned short kSelectorGet = 18; // GetBatteryInfoEx
@@ -74,9 +71,29 @@ std::vector<unsigned char> variantToBytes(const VARIANT& v) {
     }
     return out;
 }
+
+void put16(std::vector<unsigned char>& b, int off, unsigned short v) {
+    memcpy(b.data() + off, &v, 2);
+}
+
+void put32(std::vector<unsigned char>& b, int off, unsigned int v) {
+    memcpy(b.data() + off, &v, 4);
+}
+
+unsigned int get32(const std::vector<unsigned char>& b, int off) {
+    unsigned int v = 0;
+    memcpy(&v, b.data() + off, 4);
+    return v;
+}
 } // namespace
 
+DellAcpiChannel::DellAcpiChannel(std::shared_ptr<WmiConnection> wmi)
+    : m_wmi(wmi ? std::move(wmi) : std::make_shared<WmiConnection>(L"root\\wmi")) {}
+
 void DellAcpiChannel::initialize() {
+    if (m_initialized)
+        return;
+    m_initialized = true;
     // Preferred transport: Dell Power Manager's own privileged service (no
     // driver prerequisites beyond DPM being installed).
     m_service.initialize();
@@ -104,13 +121,13 @@ void DellAcpiChannel::initialize() {
         m_valid = false;
     }
 
-    if (!m_wmi.valid())
+    if (!m_wmi->valid())
         return;
     // The BFn class is the actual requirement; WMI_Query only refines the
     // buffer length. Some firmwares expose BFn without a well-formed
-    // WMI_Query instance, so BFn presence alone enables the channel.
+    // WMI_Query instance, so probe before committing to BFn.
     Microsoft::WRL::ComPtr<IEnumWbemClassObject> probe;
-    bool hasBFn = SUCCEEDED(m_wmi.services()->CreateInstanceEnum(
+    bool hasBFn = SUCCEEDED(m_wmi->services()->CreateInstanceEnum(
                                 _bstr_t(L"BFn"), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
                                 nullptr, probe.GetAddressOf()))
                && [&] {
@@ -180,14 +197,16 @@ void DellAcpiChannel::initialize() {
         }
     };
     Microsoft::WRL::ComPtr<IEnumWbemClassObject> it;
-    if (FAILED(m_wmi.services()->CreateInstanceEnum(_bstr_t(L"WMI_Query"),
-                                                    WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-                                                    nullptr, it.GetAddressOf())))
-        return;
-    Microsoft::WRL::ComPtr<IWbemClassObject> obj;
-    ULONG got = 0;
-    while (!haveQdata && SUCCEEDED(it->Next(WBEM_INFINITE, 1, obj.ReleaseAndGetAddressOf(), &got)) && got > 0)
-        onInstance(obj.Get());
+    if (SUCCEEDED(m_wmi->services()->CreateInstanceEnum(_bstr_t(L"WMI_Query"),
+                                                        WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                                                        nullptr, it.GetAddressOf()))) {
+        Microsoft::WRL::ComPtr<IWbemClassObject> obj;
+        ULONG got = 0;
+        while (!haveQdata && SUCCEEDED(it->Next(WBEM_INFINITE, 1, obj.ReleaseAndGetAddressOf(), &got))
+               && got > 0)
+            onInstance(obj.Get());
+    }
+    bool probedOk = false;
     if (!haveQdata) {
         // No well-formed QDATA descriptor: discover the buffer length the
         // firmware actually registered by probing with a harmless battery GET
@@ -199,19 +218,27 @@ void DellAcpiChannel::initialize() {
             DellAcpiChannel::ChargeState probeState;
             if (getChargeState(probeState) && probeState.error == 0 && probeState.mode != -1) {
                 qCInfo(lcAcpi) << "BFn buffer length probed:" << size;
+                probedOk = true;
                 break;
             }
         }
     }
+    if (!haveQdata && !probedOk) {
+        // Do not leave a dead/stub BFn class marked valid: WinChargeHAL must
+        // be free to fall back to cctk.exe when BFn never answers.
+        m_valid = false;
+        m_transport.clear();
+        return;
+    }
     if (m_valid) {
         m_transport = QStringLiteral("bfn-wmi");
         qCInfo(lcAcpi) << "Dell ACPI-WMI channel ready via BFn, buffer" << m_bufferLength
-                       << (haveQdata ? "(qdata)" : "(probed/default)");
+                       << (haveQdata ? "(qdata)" : "(probed)");
     }
 }
 
 bool DellAcpiChannel::execute(std::vector<unsigned char>& buffer) {
-    if (!m_valid || buffer.size() < 44) {
+    if (!m_valid || buffer.size() < buf::kStdSize) {
         qCWarning(lcAcpi) << "DA execute: channel invalid or buffer short";
         return false;
     }
@@ -231,7 +258,7 @@ bool DellAcpiChannel::execute(std::vector<unsigned char>& buffer) {
     HRESULT hr;
     // BDat instance with Bytes = buffer
     Microsoft::WRL::ComPtr<IWbemClassObject> bdatClass, bdatInst;
-    hr = m_wmi.services()->GetObject(_bstr_t(L"BDat"), 0, nullptr, bdatClass.GetAddressOf(), nullptr);
+    hr = m_wmi->services()->GetObject(_bstr_t(L"BDat"), 0, nullptr, bdatClass.GetAddressOf(), nullptr);
     if (FAILED(hr) || !bdatClass)
         return fail("GetObject(BDat)", hr);
     hr = bdatClass->SpawnInstance(0, bdatInst.GetAddressOf());
@@ -255,14 +282,14 @@ bool DellAcpiChannel::execute(std::vector<unsigned char>& buffer) {
 
     // BFn instance ACPI\PNP0C14\0_0
     Microsoft::WRL::ComPtr<IEnumWbemClassObject> it;
-    hr = m_wmi.services()->CreateInstanceEnum(_bstr_t(L"BFn"),
-                                              WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, nullptr,
-                                              it.GetAddressOf());
+    hr = m_wmi->services()->CreateInstanceEnum(_bstr_t(L"BFn"),
+                                               WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, nullptr,
+                                               it.GetAddressOf());
     if (FAILED(hr))
         return fail("CreateInstanceEnum(BFn)", hr);
 
     Microsoft::WRL::ComPtr<IWbemClassObject> bfnClass;
-    hr = m_wmi.services()->GetObject(_bstr_t(L"BFn"), 0, nullptr, bfnClass.GetAddressOf(), nullptr);
+    hr = m_wmi->services()->GetObject(_bstr_t(L"BFn"), 0, nullptr, bfnClass.GetAddressOf(), nullptr);
     if (FAILED(hr))
         return fail("GetObject(BFn)", hr);
     Microsoft::WRL::ComPtr<IWbemClassObject> inSig;
@@ -309,8 +336,8 @@ bool DellAcpiChannel::execute(std::vector<unsigned char>& buffer) {
             return fail("Get(__PATH)", FAILED(hr) ? hr : E_INVALIDARG);
         }
         Microsoft::WRL::ComPtr<IWbemClassObject> outParams;
-        hr = m_wmi.services()->ExecMethod(path.bstrVal, _bstr_t(L"DoBFn"), 0, nullptr, inInst.Get(),
-                                          outParams.GetAddressOf(), nullptr);
+        hr = m_wmi->services()->ExecMethod(path.bstrVal, _bstr_t(L"DoBFn"), 0, nullptr, inInst.Get(),
+                                           outParams.GetAddressOf(), nullptr);
         VariantClear(&path);
         if (FAILED(hr) || !outParams)
             return fail("ExecMethod(DoBFn)", hr);
@@ -336,7 +363,7 @@ bool DellAcpiChannel::execute(std::vector<unsigned char>& buffer) {
             }
         }
         VariantClear(&outData);
-        if (result.size() < 44)
+        if (result.size() < buf::kStdSize)
             return fail("Decode(out Data truncated)", E_FAIL);
         const size_t n = (std::min)(result.size(), buffer.size());
         memcpy(buffer.data(), result.data(), n);
@@ -348,25 +375,18 @@ bool DellAcpiChannel::execute(std::vector<unsigned char>& buffer) {
 
 bool DellAcpiChannel::getUsttModes(UsttModes& out) {
     std::vector<unsigned char> b(m_bufferLength, 0);
-    auto put16 = [&](int off, unsigned short v) { memcpy(b.data() + off, &v, 2); };
-    auto put32 = [&](int off, unsigned int v) { memcpy(b.data() + off, &v, 4); };
-    put16(buf::kClass, buf::kClassThermal);
-    put16(buf::kSelector, buf::kSelectorUstt);
-    put32(buf::kStdCbArg1, buf::kUsttGet);
-    put32(buf::kStdCbRes1, buf::kRequestMarker);
+    put16(b, buf::kClass, buf::kClassThermal);
+    put16(b, buf::kSelector, buf::kSelectorUstt);
+    put32(b, buf::kStdCbArg1, buf::kUsttGet);
+    put32(b, buf::kStdCbRes1, buf::kRequestMarker);
 
     if (!execute(b))
         return false;
-    auto u32 = [&](int off) {
-        unsigned int v = 0;
-        memcpy(&v, b.data() + off, 4);
-        return v;
-    };
-    out.error = u32(buf::kStdCbRes1);
+    out.error = get32(b, buf::kStdCbRes1);
     if (out.error != 0)
         return true;
-    out.supported = static_cast<unsigned char>(u32(buf::kStdCbRes2) & 0xFF);
-    out.current = static_cast<unsigned char>(u32(buf::kStdCbRes3) & 0xFF);
+    out.supported = static_cast<unsigned char>(get32(b, buf::kStdCbRes2) & 0xFF);
+    out.current = static_cast<unsigned char>(get32(b, buf::kStdCbRes3) & 0xFF);
     return true;
 }
 
@@ -378,15 +398,13 @@ bool DellAcpiChannel::getChargeState(ChargeState& out) {
     if (m_bufferLength < 80)
         return false;
     std::vector<unsigned char> b(m_bufferLength, 0);
-    auto put16 = [&](int off, unsigned short v) { memcpy(b.data() + off, &v, 2); };
-    auto put32 = [&](int off, unsigned int v) { memcpy(b.data() + off, &v, 4); };
-    put16(buf::kClass, buf::kClassBattery);
-    put16(buf::kSelector, buf::kSelectorGet);
+    put16(b, buf::kClass, buf::kClassBattery);
+    put16(b, buf::kSelector, buf::kSelectorGet);
     b[buf::kCommand] = buf::kCommandGet;
     b[buf::kBatteryNumber] = 1; // first battery (official range: 1..16)
-    put32(buf::kGetCbArg2, 44); // sizeof(DA_CALL_STANDARD_INTERFACE)
-    put32(buf::kGetCbRes1, buf::kRequestMarker);
-    put32(buf::kGetArgAttrib, 0x100);
+    put32(b, buf::kGetCbArg2, buf::kStdSize); // sizeof(DA_CALL_STANDARD_INTERFACE)
+    put32(b, buf::kGetCbRes1, buf::kRequestMarker);
+    put32(b, buf::kGetArgAttrib, 0x100);
     // The firmware validates a trailing output TEMPLATE after the 44-byte
     // header (official GetBatteryPropertyInformation): BLength = sizeof the
     // expected struct (DA_CALL_ADVANCED_CHARGE_CONFIGURATION, 36), the first
@@ -394,25 +412,20 @@ bool DellAcpiChannel::getChargeState(ChargeState& out) {
     // repeated to fill. Getting any of this wrong yields
     // InterfaceBufferFormatError (-5).
     constexpr unsigned int kAdvChargeConfigSize = 36;
-    put32(buf::kGetBLength, kAdvChargeConfigSize);
-    put32(44, kAdvChargeConfigSize - 4);
-    for (int i = 48; i + 4 <= 44 + (int)kAdvChargeConfigSize; i += 4)
+    put32(b, buf::kGetBLength, kAdvChargeConfigSize);
+    put32(b, buf::kStdSize, kAdvChargeConfigSize - 4);
+    for (int i = buf::kStdSize + 4; i + 4 <= buf::kStdSize + static_cast<int>(kAdvChargeConfigSize); i += 4)
         memcpy(b.data() + i, "DSCI", 4);
 
     if (!execute(b))
         return false;
-    auto u32 = [&](int off) {
-        unsigned int v = 0;
-        memcpy(&v, b.data() + off, 4);
-        return v;
-    };
-    out.error = u32(buf::kGetCbRes1);
+    out.error = get32(b, buf::kGetCbRes1);
     if (out.error != 0)
         return true; // BIOS-level error surfaced through .error
     out.mode = b[buf::kGetCurrentMode];
     out.start = b[buf::kGetStart];
     out.stop = b[buf::kGetStop];
-    out.capability = u32(buf::kGetCapability);
+    out.capability = get32(b, buf::kGetCapability);
     out.allowableStart = b[buf::kGetAllowStart];
     out.allowableStop = b[buf::kGetAllowStop];
     out.granularity = b[buf::kGetGranularity];
@@ -421,22 +434,18 @@ bool DellAcpiChannel::getChargeState(ChargeState& out) {
 
 bool DellAcpiChannel::setChargeMode(unsigned char mode, unsigned char start, unsigned char stop) {
     std::vector<unsigned char> b(m_bufferLength, 0);
-    auto put16 = [&](int off, unsigned short v) { memcpy(b.data() + off, &v, 2); };
-    auto put32 = [&](int off, unsigned int v) { memcpy(b.data() + off, &v, 4); };
-    put16(buf::kClass, buf::kClassBattery);
-    put16(buf::kSelector, buf::kSelectorSet);
+    put16(b, buf::kClass, buf::kClassBattery);
+    put16(b, buf::kSelector, buf::kSelectorSet);
     b[buf::kCommand] = buf::kCommandSet;
     b[buf::kBatteryNumber] = 1;
     b[buf::kChargeMode] = mode;
     b[buf::kStart] = start;
     b[buf::kStop] = stop;
-    put32(buf::kSetCbRes1, buf::kRequestMarker);
+    put32(b, buf::kSetCbRes1, buf::kRequestMarker);
 
     if (!execute(b))
         return false;
-    unsigned int err = 0;
-    memcpy(&err, b.data() + buf::kSetCbRes1, 4);
-    return err == 0;
+    return get32(b, buf::kSetCbRes1) == 0;
 }
 
 } // namespace dtb::win

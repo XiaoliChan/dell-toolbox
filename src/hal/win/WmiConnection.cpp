@@ -2,11 +2,8 @@
 
 #include <comdef.h>
 
-#include <QLoggingCategory>
-
 namespace dtb::win {
 namespace {
-Q_LOGGING_CATEGORY(lcWmi, "dtb.wmi")
 
 std::optional<int> variantInt(const VARIANT& v) {
     switch (v.vt) {
@@ -123,9 +120,9 @@ std::optional<int> WmiConnection::callInstanceMethod(const wchar_t* className, c
                                             outParams.GetAddressOf(), nullptr);
                 if (SUCCEEDED(hr) && outParams) {
                     const auto value = firstOutValue(outParams.Get());
-                    // -1 / 0xFFFFFFFF are the firmware's "unsupported" answers;
-                    // treat them as failure and try the next instance.
-                    if (value && *value != -1 && *value != 0xFFFFFFFF) {
+                    // -1 (0xFFFFFFFF) is the firmware's "unsupported" answer;
+                    // treat it as failure and try the next instance.
+                    if (value && *value != -1) {
                         result = value;
                         VariantClear(&path);
                         break;
@@ -170,7 +167,7 @@ std::optional<int> WmiConnection::firstOutValue(IWbemClassObject* outParams) {
     return result;
 }
 
-bool WmiConnection::execQuery(const wchar_t* namespace_, const wchar_t* wql,
+bool WmiConnection::execQuery(const wchar_t* wql,
                               const std::function<void(IWbemClassObject*)>& fn) {
     if (!m_services)
         return false;

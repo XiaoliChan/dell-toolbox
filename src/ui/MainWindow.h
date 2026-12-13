@@ -39,19 +39,6 @@ private:
 public:
     void setModeFromUi(ThermalMode mode);
 
-#ifndef Q_OS_WIN
-    // Dev-only offscreen screenshot harness.
-    void showPageForScreenshot(int index) {
-        if (m_nav)
-            m_nav->blockSignals(true);
-        m_stack->setCurrentIndex(index);
-        if (m_nav) {
-            m_nav->setCurrentRow(index);
-            m_nav->blockSignals(false);
-        }
-    }
-#endif
-
 private:
     HalSet m_hal;
     Controller* m_controller; // not owned

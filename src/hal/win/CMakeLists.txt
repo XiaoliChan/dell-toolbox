@@ -7,8 +7,6 @@ add_library(dtb_hal_win STATIC
     WinChargeHAL.cpp
     DellAcpiChannel.cpp
     DpmServiceClient.cpp
-    AwccConflict.cpp
-    WinSystemInfo.cpp
     WinHalFactory.cpp
 )
 

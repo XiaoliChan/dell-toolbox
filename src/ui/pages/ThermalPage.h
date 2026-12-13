@@ -2,14 +2,13 @@
 
 #include <QCheckBox>
 #include <QComboBox>
-#include <QHash>
 #include <QLabel>
-#include <QTimer>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSlider>
 #include <QSpinBox>
 #include <QTextEdit>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -42,7 +41,7 @@ private:
     QWidget* buildModeCard();
     QWidget* buildCurvesCard();
     QWidget* buildSceneCard();
-    void refreshCustomPlans();
+    void updateCustomPlans(const QVector<PowerPlanEntry>& plans);
     void addProfile(QButtonGroup* group, QVBoxLayout* layout, ThermalMode mode, const QString& title,
                     const QString& description);
 
@@ -62,7 +61,6 @@ private:
     QWidget* m_advanceBody = nullptr;
     QPushButton* m_curveReset = nullptr;
     QTimer* m_boostDebounce = nullptr;
-    QHash<FanId, int> m_boostSaved; // last persisted boost per fan
     QList<QPair<FanId, QSlider*>> m_boostSliders;
     QList<QPair<FanId, QLabel*>> m_boostLabels;
     QCheckBox* m_sceneEnabled = nullptr;

@@ -6,15 +6,17 @@
 
 namespace dtb {
 
-SceneDetector::SceneDetector(SceneParams p) : m_params(std::move(p)) {}
+SceneDetector::SceneDetector(SceneParams p) : m_params(std::move(p)) {
+    rebuildNormalizedProcesses();
+}
 
 void SceneDetector::setParams(SceneParams p) {
     m_params = std::move(p);
+    rebuildNormalizedProcesses();
     if (!m_params.enabled) {
         // Disabling must leave the scene immediately: the control loop skips
-        // onTick() while disabled, so without this reset the scene policy
-        // would keep its last state (G-Mode + scene power targets) pinned
-        // forever instead of falling back to the selected profile.
+        // onTick() while disabled, so without this reset G-Mode would stay
+        // pinned instead of falling back to the selected profile.
         m_inScene = false;
         m_streak = 0;
         m_trigger.clear();
@@ -22,19 +24,28 @@ void SceneDetector::setParams(SceneParams p) {
 }
 
 QString SceneDetector::normalizeProcessName(const QString& pathOrName) {
-    QString s = pathOrName;
+    QString s = pathOrName.trimmed();
     const int slash = std::max(s.lastIndexOf(QLatin1Char('/')), s.lastIndexOf(QLatin1Char('\\')));
     if (slash >= 0)
         s = s.mid(slash + 1);
     return s.toLower();
 }
 
+void SceneDetector::rebuildNormalizedProcesses() {
+    m_normalizedProcesses.clear();
+    m_normalizedProcesses.reserve(m_params.gameProcesses.size());
+    for (const QString& entry : m_params.gameProcesses) {
+        const QString norm = normalizeProcessName(entry);
+        if (!norm.isEmpty())
+            m_normalizedProcesses.append(norm);
+    }
+}
+
 QString SceneDetector::matchProcess(const QString& normalized) const {
     if (normalized.isEmpty())
         return {};
-    for (const QString& entry : m_params.gameProcesses) {
-        const QString want = normalizeProcessName(entry);
-        if (!want.isEmpty() && want == normalized)
+    for (const QString& want : m_normalizedProcesses) {
+        if (want == normalized)
             return want;
     }
     return {};

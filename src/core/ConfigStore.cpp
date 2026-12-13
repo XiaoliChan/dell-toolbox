@@ -1,11 +1,6 @@
 #include "core/ConfigStore.h"
 
-#include "core/AppInfo.h"
-#include "core/FanCurve.h"
-
 namespace dtb {
-
-ConfigStore::ConfigStore() : m_s(app::kId, app::kId) {}
 
 ConfigStore::ConfigStore(const QString& iniPath) : m_s(iniPath, QSettings::IniFormat) {}
 
@@ -79,31 +74,35 @@ void ConfigStore::saveMode(ThermalMode m) {
 }
 
 int ConfigStore::loadFanBoost(FanId fan) {
-    return m_s.value(QStringLiteral("dtb/fanboost/%1").arg(fan), 0).toInt();
+    return qBound(0, m_s.value(QStringLiteral("dtb/fanboost/%1").arg(fan), 0).toInt(), 100);
 }
 
 void ConfigStore::saveFanBoost(FanId fan, int percent) {
-    m_s.setValue(QStringLiteral("dtb/fanboost/%1").arg(fan), percent);
+    m_s.setValue(QStringLiteral("dtb/fanboost/%1").arg(fan), qBound(0, percent, 100));
 }
 
-QList<QPair<int, int>> ConfigStore::loadCurve(FanId fan) {
+FanCurve ConfigStore::loadCurve(FanId fan) {
     const QString key = "dtb/fan/" + QString::number(fan) + "/curve";
     const QString raw = m_s.value(key).toString();
     if (!raw.isEmpty()) {
         FanCurve c;
         c.setPoints(parsePointList(raw));
         if (c.valid())
-            return c.points();
+            return c;
     }
-    return FanCurve::defaultCurve().points();
+    return FanCurve::defaultCurve();
+}
+
+void ConfigStore::saveCurve(FanId fan, const FanCurve& curve) {
+    if (!curve.valid())
+        return; // never persist an invalid curve
+    m_s.setValue("dtb/fan/" + QString::number(fan) + "/curve", formatPointList(curve.points()));
 }
 
 void ConfigStore::saveCurve(FanId fan, const QList<QPair<int, int>>& pts) {
     FanCurve c;
     c.setPoints(pts);
-    if (!c.valid())
-        return; // never persist an invalid curve
-    m_s.setValue("dtb/fan/" + QString::number(fan) + "/curve", formatPointList(pts));
+    saveCurve(fan, c);
 }
 
 SceneParams ConfigStore::loadSceneParams() {
@@ -150,36 +149,6 @@ void ConfigStore::saveManualProfiles(const QList<ManualProfile>& profiles) {
     m_s.setValue("dtb/manual/profiles", raw.join(';'));
 }
 
-int ConfigStore::loadManualExpireMin() {
-    return m_s.value("dtb/manual/expireMin", 30).toInt();
-}
-
-void ConfigStore::saveManualExpireMin(int minutes) { m_s.setValue("dtb/manual/expireMin", minutes); }
-
-QList<QPair<int, int>> ConfigStore::loadTable(const char* key,
-                                              const QList<QPair<int, int>>& fallback) {
-    const QString raw = m_s.value(key).toString();
-    if (!raw.isEmpty()) {
-        const auto pts = parsePointList(raw);
-        if (pts.size() >= 2)
-            return pts;
-    }
-    return fallback;
-}
-
-DynamicProfile ConfigStore::loadDynamicProfile() {
-    DynamicProfile def;
-    DynamicProfile p;
-    p.cpuPl1Table = loadTable("dtb/dynamic/cpuPl1Table", def.cpuPl1Table);
-    p.gpuPptTable = loadTable("dtb/dynamic/gpuPptTable", def.gpuPptTable);
-    return p;
-}
-
-void ConfigStore::saveDynamicProfile(const DynamicProfile& p) {
-    m_s.setValue("dtb/dynamic/cpuPl1Table", formatPointList(p.cpuPl1Table));
-    m_s.setValue("dtb/dynamic/gpuPptTable", formatPointList(p.gpuPptTable));
-}
-
 bool ConfigStore::loadStartMinimized() { return m_s.value("dtb/startMinimized", false).toBool(); }
 
 void ConfigStore::saveStartMinimized(bool on) { m_s.setValue("dtb/startMinimized", on); }
@@ -192,17 +161,13 @@ bool ConfigStore::loadForceControl() { return m_s.value("dtb/forceControl", fals
 
 void ConfigStore::saveForceControl(bool on) { m_s.setValue("dtb/forceControl", on); }
 
-bool ConfigStore::loadAwccCoexist() { return m_s.value("dtb/awccCoexist", true).toBool(); }
-
-void ConfigStore::saveAwccCoexist(bool on) { m_s.setValue("dtb/awccCoexist", on); }
-
 bool ConfigStore::loadAutostart() { return m_s.value("dtb/autostart", false).toBool(); }
 
 void ConfigStore::saveAutostart(bool on) { m_s.setValue("dtb/autostart", on); }
 
-int ConfigStore::loadLogLevel() { return m_s.value("dtb/logLevel", 1).toInt(); }
+int ConfigStore::loadLogLevel() { return qBound(0, m_s.value("dtb/logLevel", 1).toInt(), 3); }
 
-void ConfigStore::saveLogLevel(int level) { m_s.setValue("dtb/logLevel", level); }
+void ConfigStore::saveLogLevel(int level) { m_s.setValue("dtb/logLevel", qBound(0, level, 3)); }
 
 void ConfigStore::resetToDefaults() {
     m_s.clear();

@@ -1,8 +1,19 @@
 #include <QtTest>
 
+#include "core/BaselinePolicy.h"
 #include "core/FanCurve.h"
+#include "core/Snapshot.h"
 
 using namespace dtb;
+
+namespace {
+SystemSnapshot snapTemps(int cpuT, int gpuT) {
+    SystemSnapshot s;
+    s.sensors.push_back({0x01, cpuT});
+    s.sensors.push_back({0x06, gpuT});
+    return s;
+}
+} // namespace
 
 class TestFanCurve : public QObject {
     Q_OBJECT
@@ -57,6 +68,48 @@ private slots:
         FanCurve c;
         c.setPoints({{40, 30}});
         QVERIFY(!c.valid());
+    }
+
+    void tempOfRejectsFailedSensorReadings() {
+        SystemSnapshot s;
+        s.sensors.push_back({0x01, 82});
+        s.sensors.push_back({0x06, -1}); // read failed this tick
+        QCOMPARE(s.tempOf(0x01).value_or(-999), 82);
+        QVERIFY(!s.tempOf(0x06).has_value());
+        QVERIFY(!s.tempOf(0x99).has_value());
+    }
+
+    void baselineEmitsModeAndCustomFanSpeeds() {
+        BaselinePolicy p;
+        p.setMode(ThermalMode::Custom);
+        p.setFanCurve(0x33, 0x01, FanCurve::defaultCurve());
+
+        ControlTargets t = p.compute(snapTemps(70, 40));
+        QCOMPARE(t.mode.value_or(ThermalMode::GMode), ThermalMode::Custom);
+        QCOMPARE(t.fanPercent.value(0x33), 58);
+
+        // Cooling from 50C to 45C retains extra airflow (+3C hysteresis -> 48C).
+        p.compute(snapTemps(50, 40));
+        t = p.compute(snapTemps(45, 40));
+        QCOMPARE(t.fanPercent.value(0x33), 36);
+        QVERIFY(t.fanPercent.value(0x33) >= FanCurve::defaultCurve().percentFor(45, false));
+    }
+
+    void baselineNonCustomModeLeavesFansToBios() {
+        BaselinePolicy p;
+        p.setMode(ThermalMode::Balanced);
+        p.setFanCurve(0x33, 0x01, FanCurve::defaultCurve());
+        const ControlTargets t = p.compute(snapTemps(70, 40));
+        QCOMPARE(t.mode.value_or(ThermalMode::Custom), ThermalMode::Balanced);
+        QVERIFY(t.fanPercent.isEmpty());
+    }
+
+    void baselineInvalidSensorRunsFanFull() {
+        BaselinePolicy p;
+        p.setMode(ThermalMode::Custom);
+        p.setFanCurve(0x33, 0x01, FanCurve::defaultCurve());
+        const ControlTargets t = p.compute(SystemSnapshot{});
+        QCOMPARE(t.fanPercent.value(0x33), 100);
     }
 };
 

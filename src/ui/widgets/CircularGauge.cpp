@@ -17,11 +17,6 @@ void CircularGauge::setValue(int value) {
     update();
 }
 
-void CircularGauge::setUnit(const QString& unit) {
-    m_unit = unit;
-    update();
-}
-
 void CircularGauge::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);

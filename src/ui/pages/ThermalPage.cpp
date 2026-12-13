@@ -1,26 +1,25 @@
 #include "ui/pages/ThermalPage.h"
 
+#include <QAbstractItemView>
 #include <QButtonGroup>
 #include <QComboBox>
-#include <QLineEdit>
-#include <QMouseEvent>
-#include <QWheelEvent>
 #include <QFormLayout>
-#include <QProcess>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QLineEdit>
+#include <QMouseEvent>
 #include <QVBoxLayout>
 
 #include <cmath> // std::lround (debounce unit conversion)
 
+#include "core/FanCurve.h"
 #include "core/Logger.h"
 #include "core/PowerCfg.h"
+#include "ui/Names.h"
 #include "ui/Theme.h"
 #include "ui/widgets/Card.h"
 #include "ui/widgets/FanCurveEditor.h"
 #include "ui/widgets/WheelGuard.h"
-
-#include "core/FanCurve.h"
 
 
 namespace dtb::ui {
@@ -46,11 +45,10 @@ protected:
         setReadOnly(true);
         QSpinBox::focusOutEvent(e);
     }
-    void wheelEvent(QWheelEvent* e) override { e->ignore(); }
 };
 // Read-only reference curves per firmware mode. The BIOS tunes fan behaviour
 // per profile internally and the official curves are not exposed over any WMI
-// surface (docs/awcc-analysis/00) - these presets mirror each mode's intent
+// surface (docs/hardware-protocol.md) - these presets mirror each mode's intent
 // and are shown read-only. Custom keeps the user's own editable curves.
 QList<QPair<int, int>> referenceCurve(ThermalMode mode) {
     switch (mode) {
@@ -95,24 +93,14 @@ ThermalPage::ThermalPage(HalSet hal, Controller* controller, ConfigStore* config
     WheelGuard::apply(this);
 }
 
-void ThermalPage::refreshCustomPlans() {
-    if (!m_customPlanCombo)
+void ThermalPage::updateCustomPlans(const QVector<PowerPlanEntry>& plans) {
+    if (!m_customPlanCombo || m_customPlanCombo->view()->isVisible() || plans.isEmpty())
         return;
-    auto* list = new QProcess(this);
-    connect(list, &QProcess::finished, this, [this, list] {
-        list->deleteLater();
-        const auto plans = parsePowerPlans(QString::fromLocal8Bit(list->readAllStandardOutput()));
-        const QSignalBlocker block(m_customPlanCombo);
-        m_customPlanCombo->clear();
-        for (const auto& plan : plans)
-            m_customPlanCombo->addItem(plan.name, plan.guid);
-        m_customPlanCombo->setCurrentIndex(-1);
-    });
-    connect(list, &QProcess::errorOccurred, this, [list](QProcess::ProcessError e) {
-        if (e == QProcess::FailedToStart)
-            list->deleteLater();
-    });
-    list->start(m_controller->powerCfgProgram(), {QStringLiteral("/list")});
+    const QSignalBlocker block(m_customPlanCombo);
+    m_customPlanCombo->clear();
+    for (const auto& plan : plans)
+        m_customPlanCombo->addItem(plan.name, plan.guid);
+    m_customPlanCombo->setCurrentIndex(-1);
 }
 
 void ThermalPage::onModeAdopted(ThermalMode mode, bool external) {
@@ -169,9 +157,14 @@ void ThermalPage::addProfile(QButtonGroup* group, QVBoxLayout* layout, ThermalMo
         connect(m_customPlanCombo, &QComboBox::activated, this, [this](int index) {
             const QString guid = m_customPlanCombo->itemData(index).toString();
             if (!guid.isEmpty() && !m_controller->passive())
-                m_controller->setActivePlan(guid, [](bool) {});
+                m_controller->setActivePlan(guid, nullptr);
         });
-        refreshCustomPlans();
+        connect(m_controller, &Controller::powerPlansUpdated, this,
+                [this](const QVector<PowerPlanEntry>& plans, const QString&) { updateCustomPlans(plans); });
+        if (!m_controller->powerPlans().isEmpty())
+            updateCustomPlans(m_controller->powerPlans());
+        else
+            m_controller->requestPowerPlansRefresh();
     }
 }
 
@@ -225,12 +218,10 @@ QWidget* ThermalPage::buildCurvesCard() {
     auto* top = new QHBoxLayout;
     top->setContentsMargins(0, 0, 0, 0);
     m_curveMode = new QComboBox(box);
-    m_curveMode->addItem(tr("Quiet"), int(ThermalMode::Quiet));
-    m_curveMode->addItem(tr("Cool"), int(ThermalMode::Cool));
-    m_curveMode->addItem(tr("Optimized"), int(ThermalMode::Balanced));
-    m_curveMode->addItem(tr("Ultra Performance"), int(ThermalMode::Performance));
-    m_curveMode->addItem(tr("G-Mode"), int(ThermalMode::GMode));
-    m_curveMode->addItem(tr("Custom"), int(ThermalMode::Custom));
+    for (ThermalMode m : {ThermalMode::Quiet, ThermalMode::Cool, ThermalMode::Balanced,
+                          ThermalMode::Performance, ThermalMode::GMode, ThermalMode::Custom}) {
+        m_curveMode->addItem(thermalModeName(m), int(m));
+    }
     top->addWidget(m_curveMode);
     top->addStretch(1);
     body->addLayout(top);
@@ -272,15 +263,6 @@ QWidget* ThermalPage::buildCurvesCard() {
             rl->addWidget(value);
             easy->addWidget(rowW);
             const FanId id = fi.id;
-            m_boostSaved[id] = slider->value();
-            // Route through the controller: apply() clamps curve targets up
-            // to the boost floor with the shared write throttling, so the
-            // curve and the boost never fight each other.
-            //
-            // Persistence is debounced (400 ms after the last change) plus an
-            // immediate flush on drag release. No isSliderDown() gating: a
-            // drag whose mouse-release is lost (modal, minimise, lock) latches
-            // that flag forever and silently disables all later saves.
             connect(slider, &QSlider::valueChanged, this, [this, value, id](int v) {
                 value->setText(v > 0 ? tr("%1%").arg(v) : tr("Auto"));
                 m_controller->setFanBoost(id, v); // hardware follows the drag (1 Hz throttled)
@@ -306,10 +288,9 @@ QWidget* ThermalPage::buildCurvesCard() {
     layout->setSpacing(12);
     if (m_hal.thermal) {
         for (const HalFanInfo& fi : m_hal.thermal->enumerateFans()) {
-            // Short captions: the long hex titles overflowed the narrow editors.
             const QString name = fi.sensorId == 0x01 ? tr("CPU fan") : tr("GPU fan");
             auto* editor = new FanCurveEditor(name, box);
-            editor->setPoints(m_config->loadCurve(fi.id));
+            editor->setPoints(m_config->loadCurve(fi.id).points());
             const FanId id = fi.id;
             connect(editor, &FanCurveEditor::pointsEdited, this,
                     [this, id](const QList<QPair<int, int>>& pts) { onCurveEdited(id, pts); });
@@ -349,15 +330,9 @@ QWidget* ThermalPage::buildCurvesCard() {
     return box;
 }
 
-// Persist every changed boost (config + controller) exactly once per change.
-// Skips no-change clicks: a forced rewrite at an unchanged value would push a
-// redundant WMI write past the dead zone.
 void ThermalPage::saveBoosts() {
     for (const auto& entry : m_boostSliders) {
         const int v = entry.second->value();
-        if (v == m_boostSaved.value(entry.first, -1))
-            continue;
-        m_boostSaved[entry.first] = v;
         m_config->saveFanBoost(entry.first, v);
         m_controller->setFanBoost(entry.first, v);
     }
@@ -397,12 +372,10 @@ QWidget* ThermalPage::buildSceneCard() {
     m_gpuEnter->setRange(20, 100);
     m_gpuEnter->setValue(p.gpuEnterThreshold);
     m_gpuEnter->setMaximumWidth(150);
-    m_gpuEnter->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     m_gpuExit = new ClickSpinBox(m_sceneBody);
     m_gpuExit->setRange(10, 95);
     m_gpuExit->setValue(p.gpuExitThreshold);
     m_gpuExit->setMaximumWidth(150);
-    m_gpuExit->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     m_processes = new QTextEdit(m_sceneBody);
     m_processes->setPlaceholderText(tr("game.exe\nlauncher.exe\n(one per line)"));
     m_processes->setPlainText(p.gameProcesses.join(QLatin1Char('\n')));
@@ -416,9 +389,8 @@ QWidget* ThermalPage::buildSceneCard() {
         hl->setSpacing(6);
         auto* spin = new ClickSpinBox(rowW);
         spin->setRange(1, 600);
-        spin->setValue(qBound(1, seconds, 600));
+        spin->setValue(seconds);
         spin->setMaximumWidth(110);
-        spin->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         auto* unit = new QComboBox(rowW);
         unit->addItems({QStringLiteral("s"), QStringLiteral("min")});
         unit->setMaximumWidth(90);
@@ -429,9 +401,9 @@ QWidget* ThermalPage::buildSceneCard() {
             const QSignalBlocker block(spin);
             const bool wasMin = unit->property("wasMin").toBool();
             const bool toMin = index == 1;
-            int sec = spin->value() * (wasMin ? 60 : 1);
+            const int sec = spin->value() * (wasMin ? 60 : 1);
             spin->setRange(1, toMin ? 10 : 600);
-            spin->setValue(toMin ? qBound(1, int(std::lround(sec / 60.0)), 10) : qBound(1, sec, 600));
+            spin->setValue(toMin ? int(std::lround(sec / 60.0)) : sec);
             unit->setProperty("wasMin", toMin);
             onSceneParamsChanged();
         });
@@ -470,9 +442,7 @@ QWidget* ThermalPage::buildSceneCard() {
 
 void ThermalPage::onModeSelectedWithMode(ThermalMode mode) {
     dtbLog(info) << "ui: user selected thermal mode" << int(mode);
-    m_config->saveMode(mode);
-    m_controller->baseline()->setMode(mode);
-    m_controller->forceNextModeWrite();
+    m_controller->selectMode(mode);
     const int idx = m_curveMode ? m_curveMode->findData(int(mode)) : -1;
     if (m_curveMode && idx >= 0 && idx != m_curveMode->currentIndex())
         m_curveMode->setCurrentIndex(idx);
@@ -491,7 +461,7 @@ void ThermalPage::onCurveModeChanged(int index) {
     if (m_curveReset)
         m_curveReset->setVisible(custom);
     for (const auto& entry : m_curveEditors) {
-        entry.second->setPoints(custom ? m_config->loadCurve(entry.first) : referenceCurve(mode));
+        entry.second->setPoints(custom ? m_config->loadCurve(entry.first).points() : referenceCurve(mode));
         entry.second->setEnabled(custom); // presets are read-only, custom is adjustable
     }
 }
@@ -503,15 +473,14 @@ void ThermalPage::onFanStyleChanged(int index) {
 }
 
 void ThermalPage::onCurveEdited(FanId fan, const QList<QPair<int, int>>& points) {
-    m_config->saveCurve(fan, points);
+    FanCurve curve;
+    curve.setPoints(points);
+    m_config->saveCurve(fan, curve);
     if (!m_hal.thermal)
         return;
     for (const HalFanInfo& fi : m_hal.thermal->enumerateFans())
-        if (fi.id == fan) {
-            FanCurve curve;
-            curve.setPoints(points);
+        if (fi.id == fan)
             m_controller->baseline()->setFanCurve(fan, fi.sensorId, curve);
-        }
 }
 
 void ThermalPage::onSceneParamsChanged() {
@@ -529,25 +498,20 @@ void ThermalPage::onSceneParamsChanged() {
 void ThermalPage::onConfigReloaded() {
     for (const auto& entry : m_boostSliders) {
         const int v = m_controller->fanBoost(entry.first);
-        entry.second->blockSignals(true);
-        entry.second->setValue(v);
-        entry.second->blockSignals(false);
-        m_boostSaved[entry.first] = v; // resync the dirty-guard: stale entries
-        // here would silently skip the next real change's saveFanBoost
+        {
+            const QSignalBlocker block(entry.second);
+            entry.second->setValue(v);
+        }
         for (const auto& label : m_boostLabels)
             if (label.first == entry.first)
                 label.second->setText(v > 0 ? tr("%1%").arg(v) : tr("Auto"));
     }
     onModeAdopted(m_config->loadMode(), false);
     onCurveModeChanged(m_curveMode ? m_curveMode->currentIndex() : 0);
-    // Scene card: pull the reloaded (possibly reset) params back into the
-    // controls. Signals are blocked because the setters would otherwise fire
-    // onSceneParamsChanged and re-persist the stale UI values over the reset.
     const SceneParams sp = m_config->loadSceneParams();
     auto resyncSpin = [](QSpinBox* box, int v) {
-        box->blockSignals(true);
+        const QSignalBlocker block(box);
         box->setValue(v);
-        box->blockSignals(false);
     };
     {
         const QSignalBlocker block(m_sceneEnabled);
@@ -556,21 +520,24 @@ void ThermalPage::onConfigReloaded() {
     }
     resyncSpin(m_gpuEnter, sp.gpuEnterThreshold);
     resyncSpin(m_gpuExit, sp.gpuExitThreshold);
-    m_enterUnit->blockSignals(true);
-    m_enterUnit->setCurrentIndex(0); // back to seconds
-    m_enterUnit->blockSignals(false);
+    {
+        const QSignalBlocker block(m_enterUnit);
+        m_enterUnit->setCurrentIndex(0);
+    }
     m_enterUnit->setProperty("wasMin", false);
     { const QSignalBlocker block(m_enterDebounce); m_enterDebounce->setRange(1, 600); }
     resyncSpin(m_enterDebounce, sp.enterDebounceS);
-    m_exitUnit->blockSignals(true);
-    m_exitUnit->setCurrentIndex(0);
-    m_exitUnit->blockSignals(false);
+    {
+        const QSignalBlocker block(m_exitUnit);
+        m_exitUnit->setCurrentIndex(0);
+    }
     m_exitUnit->setProperty("wasMin", false);
     { const QSignalBlocker block(m_exitDebounce); m_exitDebounce->setRange(1, 600); }
     resyncSpin(m_exitDebounce, sp.exitDebounceS);
-    m_processes->blockSignals(true);
-    m_processes->setPlainText(sp.gameProcesses.join(QLatin1Char('\n')));
-    m_processes->blockSignals(false);
+    {
+        const QSignalBlocker block(m_processes);
+        m_processes->setPlainText(sp.gameProcesses.join(QLatin1Char('\n')));
+    }
 }
 
 void ThermalPage::onSceneReset() {

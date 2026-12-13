@@ -2,10 +2,6 @@
 
 namespace dtb {
 
-BaselinePolicy::BaselinePolicy() = default;
-
-void BaselinePolicy::setMode(ThermalMode m) { m_mode = m; }
-
 void BaselinePolicy::setFanCurve(FanId fan, SensorId sensor, const FanCurve& curve) {
     FanConfig fc;
     fc.sensor = sensor;
