@@ -29,7 +29,7 @@ if(DTB_HAL STREQUAL "win" AND NOT WIN32)
     message(FATAL_ERROR "DTB_HAL=win requires a Windows toolchain (CI windows-latest)")
 endif()
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Widgets)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Widgets LinguistTools)
 qt_standard_project_setup()
 
 add_subdirectory(src)

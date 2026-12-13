@@ -26,7 +26,7 @@ private slots:
 private:
     friend class UiRegressionTest;
     QWidget* buildHeaderCard();
-    QWidget* buildTempCard(const QString& title);
+    QWidget* buildTempCard(bool cpu, const QString& title);
     QWidget* buildFansCard();
     QWidget* buildBatteryCard();
     void applyTempStats(QLabel* big, QLabel* chip, QLabel* high, QLabel* avg, int value,

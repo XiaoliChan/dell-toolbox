@@ -4,6 +4,7 @@ add_library(dtb_core STATIC
     BaselinePolicy.cpp
     ConfigStore.cpp
     Controller.cpp
+    Language.cpp
     Logger.cpp
     Autostart.cpp
 )

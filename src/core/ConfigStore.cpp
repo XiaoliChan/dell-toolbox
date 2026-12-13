@@ -188,6 +188,13 @@ int ConfigStore::loadLogLevel() { return qBound(0, m_s.value("dtb/logLevel", 1).
 
 void ConfigStore::saveLogLevel(int level) { m_s.setValue("dtb/logLevel", qBound(0, level, 3)); }
 
+QString ConfigStore::loadLanguage() {
+    const QString v = m_s.value("dtb/language", QStringLiteral("system")).toString();
+    return (v == QLatin1String("zh_CN") || v == QLatin1String("en")) ? v : QStringLiteral("system");
+}
+
+void ConfigStore::saveLanguage(const QString& key) { m_s.setValue("dtb/language", key); }
+
 void ConfigStore::resetToDefaults() {
     m_s.clear();
     m_s.sync();

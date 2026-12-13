@@ -2,6 +2,7 @@
 
 #include <QButtonGroup>
 #include <QGridLayout>
+#include "ui/Names.h"
 #include "ui/Theme.h"
 #include "ui/widgets/Card.h"
 #include "ui/widgets/WheelGuard.h"
@@ -25,7 +26,7 @@ BatteryPage::BatteryPage(HalSet hal, Controller* controller, ConfigStore* config
     if (m_hal.charge && m_hal.charge->available()) {
         layout->addWidget(buildModesCard(), 1);
     } else {
-        auto* box = new Card(QStringLiteral("Charging modes"), this);
+        auto* box = new Card(tr("Charging modes"), this);
         auto* boxLayout = box->bodyLayout();
         boxLayout->addWidget(new QLabel(
             tr("Native Dell ACPI-WMI charging is unavailable on this machine and Dell Command | "
@@ -33,8 +34,8 @@ BatteryPage::BatteryPage(HalSet hal, Controller* controller, ConfigStore* config
                "lists which Dell interfaces this machine exposes."), box));
         wrapLabel(qobject_cast<QLabel*>(boxLayout->itemAt(boxLayout->count() - 1)->widget()));
         auto* link = new QLabel(
-            QStringLiteral("<a href=\"https://www.dell.com/support\">dell.com/support</a> - "
-                           "search for “Dell Command | Configure”"),
+            tr("<a href=\"https://www.dell.com/support\">dell.com/support</a> - "
+               "search for “Dell Command | Configure”"),
             box);
         link->setOpenExternalLinks(true);
         boxLayout->addWidget(link);
@@ -69,7 +70,7 @@ QWidget* BatteryPage::infoTile(const QString& caption, QLabel** valueOut) {
 }
 
 QWidget* BatteryPage::buildStatusCard() {
-    auto* box = new Card(QStringLiteral("Battery information"), this);
+    auto* box = new Card(tr("Battery information"), this);
     auto* outer = box->bodyLayout();
     outer->setSpacing(24);
 
@@ -111,7 +112,7 @@ QWidget* BatteryPage::buildStatusCard() {
 }
 
 QWidget* BatteryPage::buildModesCard() {
-    auto* box = new Card(QStringLiteral("Charging modes"), this);
+    auto* box = new Card(tr("Charging modes"), this);
     auto* layout = box->bodyLayout();
     m_modesSource = new QLabel(box);
     m_modesSource->setObjectName(QStringLiteral("cardCaption"));
@@ -128,7 +129,10 @@ QWidget* BatteryPage::buildModesCard() {
     const QList<IChargeThresholdHAL::Mode> modes = m_hal.charge->modes();
     int index = 0;
     for (const IChargeThresholdHAL::Mode& mode : modes) {
-        auto* radio = new QRadioButton(mode.name, box);
+        // The HAL stores the firmware key plus an English label; show the
+        // translated name for known keys and never touch the key itself.
+        const QString label = chargingModeName(mode.cctkValue);
+        auto* radio = new QRadioButton(label == mode.cctkValue ? mode.name : label, box);
         radio->setChecked(mode.cctkValue == current);
         radio->setProperty("chargeKey", mode.cctkValue);
         m_modeGroup->addButton(radio, index++);

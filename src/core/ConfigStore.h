@@ -53,6 +53,10 @@ public:
     int loadLogLevel();
     void saveLogLevel(int level); // 0 debug, 1 info, 2 warn, 3 error
 
+    // UI language: "system" (follow Windows), "zh_CN" or "en".
+    QString loadLanguage();
+    void saveLanguage(const QString& key);
+
     void resetToDefaults();
 
     static QList<QPair<int, int>> parsePointList(const QString& text);

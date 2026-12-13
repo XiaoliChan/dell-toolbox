@@ -1,12 +1,15 @@
 #include <QApplication>
 #include <QIcon>
 #include <QStringList>
+#include <QTimer>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 
 #include "core/AppInfo.h"
 #include "core/ConfigStore.h"
 #include "core/Controller.h"
+#include "core/Language.h"
 #include "core/Logger.h"
 #include "ui/MainWindow.h"
 #include "ui/Names.h"
@@ -231,12 +234,33 @@ int main(int argc, char* argv[]) {
     dtbLog(info) << "controller ready";
     dtb::ui::applyTheme(app);
     app.setWindowIcon(QIcon(QStringLiteral(":/res/icon-256.png")));
-    dtb::ui::MainWindow window(hal, &controller, &config);
-    dtbLog(info) << "ui ready";
+
+    // Translation catalogs must be installed before the first widget is built.
+    dtb::Language::instance().applyFromConfig(&config);
 
     const bool startMinimized = args.contains(QStringLiteral("--minimized")) || config.loadStartMinimized();
+
+    auto makeWindow = [&]() { return new dtb::ui::MainWindow(hal, &controller, &config); };
+    std::unique_ptr<dtb::ui::MainWindow> window(makeWindow());
+    dtbLog(info) << "ui ready";
+
+    // Language switch: rebuild the whole window so every label/tr() string is
+    // re-evaluated against the freshly installed catalog. Deferred to the next
+    // event-loop turn because the request originates inside a widget that is
+    // about to be destroyed.
+    QObject::connect(&dtb::Language::instance(), &dtb::Language::languageChanged, &app, [&] {
+        QTimer::singleShot(0, &app, [&] {
+            dtb::ui::MainWindow* fresh = makeWindow();
+            fresh->show();
+            window->hide();
+            window->deleteLater();
+            window.reset(fresh);
+            dtbLog(info) << "language switched to" << dtb::Language::instance().effectiveLocale();
+        });
+    });
+
     if (!startMinimized)
-        window.show();
+        window->show();
     controller.start(1000);
 
     const int rc = app.exec();
