@@ -11,8 +11,9 @@ until a call returns a valid result (`!= -1` / `0xFFFFFFFF`) and ignore the
 synthetic `ReturnValue` out-property when another `[out]` property is present.
 
 - **Discovery & Telemetry (`Thermal_Information`)**:
+  - `op = 0x02, arg = 0`: system description (`byte0` = fan count, `byte1` = sensor count); `op = 0x03, id = idx`: indexed resource ID (`0..fan_count-1` are fan IDs). Preferred over scanning `0x31..0x63` to minimize logon EC burst, with `0x31..0x63` scan as fallback.
   - Sensor IDs reside in `0x01..0x30`; fan IDs reside in `0x31..0x63`.
-  - `op = 0x04`: read temperature (`°C`) or fan speed (`RPM`).
+  - `op = 0x04`: read temperature (`°C`); `op = 0x05`: read fan speed (`RPM`).
   - `op = 0x0B, arg = 0`: **authoritative active profile readback** (`0x00`
     Custom/Manual, `0x96`/`0xA3` Quiet, `0x97`/`0xA0` Balanced,
     `0x98`/`0x99`/`0xA1`/`0xA4` Performance, `0xA2` Cool, `0xAB` G-Mode).

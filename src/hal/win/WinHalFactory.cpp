@@ -25,10 +25,7 @@ bool isAwccRunning() {
     bool running = false;
     if (Process32FirstW(snapshot, &entry)) {
         do {
-            const QString name = QString::fromWCharArray(entry.szExeFile).toLower();
-            if (name == QLatin1String("awcc.exe") || name == QLatin1String("awccservice.exe")
-                || name == QLatin1String("awccscheduler.exe")
-                || name.startsWith(QLatin1String("alienware"))) {
+            if (isAwccProcessName(QString::fromWCharArray(entry.szExeFile))) {
                 running = true;
                 break;
             }

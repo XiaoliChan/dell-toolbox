@@ -83,6 +83,21 @@ private slots:
         QCOMPARE(call(nullptr, 0, &out), 0);
         QCOMPARE(out.sensor[0].currentTemp, 57);
     }
+
+    void awccProcessMatchingCoversV5AndV6() {
+        QVERIFY(dtb::isAwccProcessName(QStringLiteral("AWCC.exe")));
+        QVERIFY(dtb::isAwccProcessName(QStringLiteral("AWCCService.exe")));
+        QVERIFY(dtb::isAwccProcessName(QStringLiteral("AWCCScheduler.exe")));
+        QVERIFY(dtb::isAwccProcessName(QStringLiteral("AWCC.Background.Server.exe")));
+        QVERIFY(dtb::isAwccProcessName(QStringLiteral("AWCC.Service.exe")));
+        QVERIFY(dtb::isAwccProcessName(QStringLiteral("AWCCServiceController.exe")));
+        QVERIFY(dtb::isAwccProcessName(QStringLiteral("AlienwareCommandCenter.exe")));
+        QVERIFY(dtb::isAwccProcessName(QStringLiteral("AlienwareClientManagementService.exe")));
+        QVERIFY(!dtb::isAwccProcessName(QStringLiteral("dell-toolbox.exe")));
+        QVERIFY(!dtb::isAwccProcessName(QStringLiteral("DellPowerManager.exe")));
+        QVERIFY(!dtb::isAwccProcessName(QStringLiteral("explorer.exe")));
+        QVERIFY(!dtb::isAwccProcessName(QString()));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestHalContracts)

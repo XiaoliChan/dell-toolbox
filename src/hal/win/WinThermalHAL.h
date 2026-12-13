@@ -60,9 +60,12 @@ private:
     static constexpr SensorId kSensorLast = 0x30;
     static constexpr FanId kFanFirst = 0x31;
     static constexpr FanId kFanLast = 0x63;
+    static constexpr int kMaxDescribedFans = 16;
     // AWCC thermal profile bytes (tcc-g15 WMI-AWCC-doc.md ThermalMode enum).
     static constexpr int kModeCustom = 0x00;
     // Read-side op codes, per the Linux alienware-wmi driver:
+    static constexpr int kOpSystemDescription = 0x02; // Thermal_Information: byte0=fans, byte1=sensors
+    static constexpr int kOpGetResourceId = 0x03;     // Thermal_Information: resource ID at index
     static constexpr int kOpGetCurrentProfile = 0x0B; // Thermal_Information: active mode code
     static constexpr int kGameShiftGet = 0x02; // GameShiftStatus GET - read-only use only
     static constexpr int kModeQuietUstt = 0xA3;

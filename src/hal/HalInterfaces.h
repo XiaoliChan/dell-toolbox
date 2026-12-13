@@ -109,4 +109,13 @@ struct HalSet {
     std::function<bool()> isConflictingAppRunning;
 };
 
+// Matches official Alienware Command Center 5.x (AWCC.exe, AWCCService.exe,
+// AWCCScheduler.exe) and 6.x (AWCC.Background.Server.exe, AWCC.Service.exe,
+// AWCCServiceController.exe, Alienware*.exe) resident executables.
+inline bool isAwccProcessName(const QString& processName) {
+    const QString lower = processName.trimmed().toLower();
+    return lower.startsWith(QLatin1String("awcc"))
+           || lower.startsWith(QLatin1String("alienware"));
+}
+
 } // namespace dtb

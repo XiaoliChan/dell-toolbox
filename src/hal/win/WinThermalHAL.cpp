@@ -115,14 +115,42 @@ QVector<HalFanInfo> WinThermalHAL::enumerateFans() {
     m_enumerated = true;
     if (!m_wmi->valid())
         return m_fans;
-    for (FanId fan = kFanFirst; fan <= kFanLast; ++fan) {
+
+    auto appendFanIfValid = [this](FanId fan) {
+        if (fan < kFanFirst || fan > kFanLast)
+            return;
+        for (const HalFanInfo& existing : m_fans)
+            if (existing.id == fan)
+                return;
         const auto count = getFanSensorsOp(1, fan); // GetFanRelatedSensorsCountById
         if (!count || *count <= 0)
-            continue;
+            return;
         const auto sensor = getFanSensorsOp(2, fan, 0); // first related sensor id
         if (sensor && *sensor >= kSensorFirst && *sensor <= kSensorLast)
             m_fans.append({fan, *sensor});
+    };
+
+    // Prefer AWCC system-description discovery (op 0x02 fan count + op 0x03
+    // indexed resource IDs) to avoid bursting 51 EC/WMI queries across
+    // 0x31..0x63 on startup.
+    if (const auto desc = thermalInformationOp(kOpSystemDescription, 0); desc && *desc != -1) {
+        const int fanCount = *desc & 0xFF;
+        if (fanCount > 0 && fanCount <= kMaxDescribedFans) {
+            for (int i = 0; i < fanCount; ++i) {
+                const auto rawId = thermalInformationOp(kOpGetResourceId, i);
+                if (rawId && *rawId != -1)
+                    appendFanIfValid(static_cast<FanId>(*rawId & 0xFF));
+            }
+            if (!m_fans.isEmpty()) {
+                dtbLog(info) << "AWCC enumerated" << m_fans.size() << "fan(s) via system description";
+                return m_fans;
+            }
+        }
     }
+
+    // Fallback for firmware that omits op 0x02/0x03 or reports non-standard IDs.
+    for (FanId fan = kFanFirst; fan <= kFanLast; ++fan)
+        appendFanIfValid(fan);
     return m_fans;
 }
 
