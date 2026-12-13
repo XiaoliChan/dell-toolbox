@@ -287,6 +287,85 @@ private slots:
         rig.tick(3);
         QCOMPARE(snapshots, 3);
     }
+
+    void exitRestoresBalancedFromCustomOnlyWhenActive() {
+        Rig rig(nullptr, ThermalMode::Custom);
+        rig.tick();
+        rig.hal.writes.clear();
+        rig.ctrl->restoreBalancedOnExit();
+        QVERIFY(hasModeWrite(rig.hal.writes, ThermalMode::Balanced));
+        QCOMPARE(rig.cfg->loadMode(), ThermalMode::Custom); // config preference untouched
+
+        rig.hal.writes.clear();
+        rig.ctrl->selectMode(ThermalMode::Custom);
+        rig.tick();
+        rig.ctrl->setPassive(true);
+        rig.hal.writes.clear();
+        rig.ctrl->restoreBalancedOnExit();
+        QVERIFY(rig.hal.writes.isEmpty()); // passive mode never writes hardware
+    }
+
+    void passiveAndReloadResetActiveSceneAndSelectModeOverridesScene() {
+        Rig rig(nullptr, ThermalMode::Balanced);
+        auto params = rig.ctrl->scene()->params();
+        params.enterDebounceS = 1;
+        params.exitDebounceS = 30;
+        rig.ctrl->scene()->setParams(params);
+        rig.hal.state.gpu.utilPercent = 90;
+        rig.tick();
+        QVERIFY(rig.ctrl->scene()->inScene());
+        QCOMPARE(rig.ctrl->effectiveMode(), ThermalMode::GMode);
+
+        // User selecting Quiet overrides the active game scene immediately.
+        rig.ctrl->selectMode(ThermalMode::Quiet);
+        QVERIFY(!rig.ctrl->scene()->inScene());
+        QCOMPARE(rig.ctrl->effectiveMode(), ThermalMode::Quiet);
+
+        // Re-enter scene, then enter passive (AWCC running) -> scene resets.
+        rig.tick();
+        QVERIFY(rig.ctrl->scene()->inScene());
+        rig.ctrl->setPassive(true);
+        QVERIFY(!rig.ctrl->scene()->inScene());
+        rig.hal.state.gpu.utilPercent = 0;
+        rig.ctrl->setPassive(false);
+        rig.hal.writes.clear();
+        rig.tick();
+        QVERIFY(!hasModeWrite(rig.hal.writes, ThermalMode::GMode));
+    }
+
+    void listAsteriskFastPathSkipsGetActiveSchemeAndParsesParentheses() {
+        FakePowerCfg fake;
+        QFile marker(fake.dir.filePath("mark_active"));
+        QVERIFY(marker.open(QIODevice::WriteOnly));
+        marker.close();
+        fake.release();
+
+        Rig rig;
+        rig.ctrl->setPowerCfgProgram(fake.program());
+        rig.ctrl->requestPowerPlansRefresh();
+        QTRY_COMPARE(rig.ctrl->activePlanName(), QStringLiteral("Balanced (Dell)"));
+        QVERIFY(!fake.trace().contains("/getactivescheme"));
+    }
+
+    void staleListRefreshDoesNotRevertActivePlan() {
+        FakePowerCfg fake;
+        QFile marker(fake.dir.filePath("mark_active"));
+        QVERIFY(marker.open(QIODevice::WriteOnly));
+        marker.close();
+
+        Rig rig;
+        rig.ctrl->setPowerCfgProgram(fake.program());
+        rig.ctrl->requestPowerPlansRefresh();
+        QTRY_VERIFY(fake.trace().contains("/list"));
+
+        // User explicitly picks High performance while /list (showing Balanced *) is in flight.
+        bool setOk = false;
+        rig.ctrl->setActivePlan(QStringLiteral("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"),
+                                [&](bool ok) { setOk = ok; });
+        fake.release();
+        QTRY_VERIFY(setOk);
+        QVERIFY(fake.trace().contains("/setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestController)

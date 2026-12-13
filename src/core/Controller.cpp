@@ -72,6 +72,17 @@ void Controller::start(int periodMs) { m_timer.start(periodMs); }
 
 void Controller::stop() { m_timer.stop(); }
 
+void Controller::restoreBalancedOnExit() {
+    if (m_passive || !m_hal.thermal || !m_hal.thermal->available())
+        return;
+    if (m_lastModeWritten && *m_lastModeWritten != ThermalMode::Balanced) {
+        dtbLog(info) << "exit: restoring Balanced thermal profile";
+        m_hal.thermal->cancelPendingModeWrite();
+        m_hal.thermal->setMode(ThermalMode::Balanced);
+        m_lastModeWritten = ThermalMode::Balanced;
+    }
+}
+
 void Controller::loadFromConfig(bool forceFanRewrite) {
     if (m_cfg) {
         m_baseline.setMode(m_cfg->loadMode());
@@ -94,6 +105,7 @@ void Controller::loadFromConfig(bool forceFanRewrite) {
 void Controller::reloadFromConfig() {
     if (!m_cfg)
         return;
+    m_scene.reset(); // Reset active game scene even when defaults keep scene enabled
     loadFromConfig(true);
     ++m_planGeneration;
     m_planQueuedRequest = false;
@@ -111,10 +123,15 @@ void Controller::reloadFromConfig() {
 }
 
 void Controller::selectMode(ThermalMode mode) {
+    if (m_passive)
+        return; // AWCC owns hardware writes; do not mutate config or queue writes
+    if (m_scene.inScene() && mode != ThermalMode::GMode)
+        m_scene.reset(); // explicit user choice overrides active game auto-switch
     if (m_cfg)
         m_cfg->saveMode(mode);
     m_baseline.setMode(mode);
     forceNextModeWrite();
+    emit modeSelectionChanged(mode);
 }
 
 void Controller::setPassive(bool on) {
@@ -123,16 +140,26 @@ void Controller::setPassive(bool on) {
     m_passive = on;
     ++m_planGeneration;
     m_planQueuedRequest = false;
+    if (!m_pendingSetPlanGuid.isEmpty()) {
+        auto cb = std::move(m_pendingSetPlanDone);
+        m_pendingSetPlanGuid.clear();
+        m_pendingSetPlanDone = nullptr;
+        if (cb)
+            cb(false);
+    }
     m_adoptStreak = 0;
     m_lastModeWritten.reset();
     m_lastFanPercent.clear();
     m_lastFanWriteMs = 0;
     m_failedMode.reset();
     if (on) {
+        m_scene.reset(); // do not resume a stale game scene hours later on AWCC exit
         if (m_hal.thermal)
             m_hal.thermal->cancelPendingModeWrite();
         m_pendingModeWrite = false;
         m_planActiveName.clear(); // Dashboard chip falls back to "AWCC (monitor)"
+    } else if (m_planActiveName.isEmpty()) {
+        requestPowerPlansRefresh();
     }
 }
 
@@ -160,8 +187,10 @@ void Controller::adoptExternalProfile() {
     if (!m_hal.thermal)
         return;
     if (!m_passive) {
-        if (m_pendingModeWrite || m_hal.thermal->hasPendingModeWrite())
+        if (m_scene.inScene() || m_pendingModeWrite || m_hal.thermal->hasPendingModeWrite()) {
+            m_adoptStreak = 0;
             return;
+        }
         if (m_lastModeWriteMs != 0 && m_snapshot.tsMs - m_lastModeWriteMs < kModeAdoptGraceMs)
             return;
     }
@@ -198,7 +227,9 @@ void Controller::tickOnce() {
     adoptExternalProfile();
     if (++m_planNameTick % 5 == 0)
         refreshActivePlanName();
-    if (m_hal.charge && ++m_chargePollTick % 3 == 0) {
+    // Skip blocking CLI cctk polling on the GUI thread; poll only in-process backends.
+    if (m_hal.charge && m_hal.charge->available()
+        && m_hal.charge->sourceName() != QLatin1String("cctk") && ++m_chargePollTick % 3 == 0) {
         const QString mode = m_hal.charge->currentMode();
         if (!mode.isEmpty() && mode != m_chargingMode) {
             const bool firstRead = m_chargingMode.isEmpty();
@@ -245,6 +276,7 @@ void Controller::handlePlanSync(ThermalMode mode) {
 }
 
 void Controller::updateCachedPlans(const QVector<PowerPlanEntry>& plans, const QString& activeGuid) {
+    m_planListRefreshQueued = false;
     m_powerPlans = plans;
     m_planActiveGuid = activeGuid;
     if (!m_passive && !activeGuid.isEmpty()) {
@@ -276,7 +308,6 @@ void Controller::beginPlanChain() {
         return;
     }
     m_planQueuedRequest = false;
-    m_planListRefreshQueued = false;
     m_planBusy = true;
     const auto generation = m_planGeneration;
     const bool reportOnly = m_planWanted == ThermalMode::Custom;
@@ -310,15 +341,31 @@ void Controller::beginPlanChain() {
                 targetName = plan.name;
             }
         }
-        auto activate = [this, generation, plans](const QString& guid, const QString& name) {
+        auto activate = [this, generation, plans](const QString& guid, const QString& name,
+                                                  bool fromMintedCache) {
             if (generation != m_planGeneration) {
                 finishPlanChain();
                 return;
             }
-            applyActivePlan(guid, [this, generation, plans, guid, name](bool success) {
+            applyActivePlan(guid, [this, generation, plans, guid, name, fromMintedCache](bool success) {
                 if (success && generation == m_planGeneration) {
+                    QVector<PowerPlanEntry> updated = plans;
+                    bool found = false;
+                    for (auto& p : updated) {
+                        if (p.guid.compare(guid, Qt::CaseInsensitive) == 0) {
+                            p.active = true;
+                            found = true;
+                        } else {
+                            p.active = false;
+                        }
+                    }
+                    if (!found)
+                        updated.append({guid, name, true});
                     m_planActiveName = name;
-                    updateCachedPlans(plans, guid);
+                    updateCachedPlans(updated, guid);
+                } else if (!success && fromMintedCache) {
+                    // User may have deleted the previously minted scheme; allow re-minting next time.
+                    m_mintedHighGuid.clear();
                 }
                 finishPlanChain();
             });
@@ -329,19 +376,30 @@ void Controller::beginPlanChain() {
                 return;
             }
             if (!m_mintedHighGuid.isEmpty()) {
-                activate(m_mintedHighGuid, kHighPerfPlanName);
+                activate(m_mintedHighGuid, kHighPerfPlanName, true);
                 return;
             }
             runPowerCfg(this, m_powerCfgProgram, {QStringLiteral("-duplicatescheme"), kHighPerfPlanGuid},
                         [this, generation, activate](bool success, const QByteArray& dupOut) {
-                const auto match = kGuidOnlyRe.match(QString::fromLocal8Bit(dupOut));
-                if (success && match.hasMatch())
-                    m_mintedHighGuid = match.captured(1);
-                if (!success || !match.hasMatch() || generation != m_planGeneration) {
+                const QString dupText = QString::fromLocal8Bit(dupOut);
+                const auto parsedDup = parsePowerPlans(dupText);
+                QString mintedGuid;
+                QString mintedName = kHighPerfPlanName;
+                if (!parsedDup.isEmpty()) {
+                    mintedGuid = parsedDup.first().guid;
+                    mintedName = parsedDup.first().name;
+                } else {
+                    const auto match = kGuidOnlyRe.match(dupText);
+                    if (match.hasMatch())
+                        mintedGuid = match.captured(1);
+                }
+                if (success && !mintedGuid.isEmpty())
+                    m_mintedHighGuid = mintedGuid;
+                if (!success || mintedGuid.isEmpty() || generation != m_planGeneration) {
                     finishPlanChain();
                     return;
                 }
-                activate(m_mintedHighGuid, kHighPerfPlanName);
+                activate(m_mintedHighGuid, mintedName, false);
             });
             return;
         }
@@ -355,49 +413,82 @@ void Controller::beginPlanChain() {
                 updateCachedPlans(plans, target);
                 finishPlanChain();
             } else {
-                activate(target, targetName);
+                activate(target, targetName, false);
             }
         });
     });
 }
 
+void Controller::runPendingSetPlan() {
+    const QString guid = std::move(m_pendingSetPlanGuid);
+    const quint64 generation = m_pendingSetPlanGen;
+    auto done = std::move(m_pendingSetPlanDone);
+    m_pendingSetPlanGuid.clear();
+    m_pendingSetPlanDone = nullptr;
+    if (guid.isEmpty())
+        return;
+    if (m_passive || generation != m_planGeneration) {
+        if (done)
+            done(false);
+        emit powerPlansUpdated(m_powerPlans, m_planActiveGuid);
+        return;
+    }
+    m_planBusy = true;
+    applyActivePlan(guid, [this, guid, generation, done = std::move(done)](bool ok) {
+        if (ok && generation == m_planGeneration) {
+            updateCachedPlans(m_powerPlans, guid);
+        } else if (generation == m_planGeneration) {
+            // Revert any optimistic UI selection immediately, then re-read ground truth.
+            emit powerPlansUpdated(m_powerPlans, m_planActiveGuid);
+        }
+        if (done)
+            done(ok);
+        m_planListRefreshQueued = true;
+        finishPlanChain();
+    });
+}
+
 void Controller::finishPlanChain() {
     m_planBusy = false;
-    if (m_planQueuedRequest && m_planSyncEnabled && !m_passive)
+    if (!m_pendingSetPlanGuid.isEmpty())
+        runPendingSetPlan();
+    else if (m_planQueuedRequest && m_planSyncEnabled && !m_passive)
         beginPlanChain();
     else if (m_planListRefreshQueued)
         requestPowerPlansRefresh();
 }
 
 void Controller::requestPowerPlansRefresh() {
+    if (m_planListInFlight && m_planListInFlightGen == m_planGeneration)
+        return; // deduplicate concurrent startup/periodic /list requests
     if (m_planBusy) {
         m_planListRefreshQueued = true;
         return;
     }
     m_planListRefreshQueued = false;
     m_planBusy = true;
+    m_planListInFlight = true;
     const auto generation = m_planGeneration;
+    m_planListInFlightGen = generation;
     runPowerCfg(this, m_powerCfgProgram, {QStringLiteral("/list")},
                 [this, generation](bool ok, const QByteArray& output) {
-        if (!ok) {
+        if (!ok || generation != m_planGeneration) {
+            m_planListInFlight = false;
             finishPlanChain();
             return;
         }
         const auto plans = parsePowerPlans(QString::fromLocal8Bit(output));
         resolveActivePlan(plans, [this, generation, plans](const QString& active) {
+            m_planListInFlight = false;
             if (generation == m_planGeneration)
                 updateCachedPlans(plans, active);
-            else
-                emit powerPlansUpdated(plans, active);
             finishPlanChain();
         });
     });
 }
 
 void Controller::refreshActivePlanName() {
-    if (m_planBusy)
-        return;
-    if (m_passive && m_powerPlans.isEmpty())
+    if (m_planBusy || m_passive)
         return;
     requestPowerPlansRefresh();
 }
@@ -411,15 +502,24 @@ void Controller::queryActivePlan(const std::function<void(const QString&)>& done
 }
 
 void Controller::setActivePlan(const QString& guid, const std::function<void(bool)>& done) {
+    if (m_passive || guid.isEmpty()) {
+        if (done)
+            done(false);
+        emit powerPlansUpdated(m_powerPlans, m_planActiveGuid);
+        return;
+    }
     ++m_planGeneration;
     m_planQueuedRequest = false;
-    applyActivePlan(guid, [this, guid, done](bool ok) {
-        if (ok)
-            updateCachedPlans(m_powerPlans, guid);
-        if (done)
-            done(ok);
-        requestPowerPlansRefresh();
-    });
+    if (!m_pendingSetPlanGuid.isEmpty() && m_pendingSetPlanDone) {
+        auto superseded = std::move(m_pendingSetPlanDone);
+        m_pendingSetPlanDone = nullptr;
+        superseded(false);
+    }
+    m_pendingSetPlanGuid = guid;
+    m_pendingSetPlanGen = m_planGeneration;
+    m_pendingSetPlanDone = done;
+    if (!m_planBusy)
+        runPendingSetPlan();
 }
 
 void Controller::applyActivePlan(const QString& guid, const std::function<void(bool)>& done) {

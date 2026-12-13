@@ -5,6 +5,9 @@ project(dell-toolbox
     DESCRIPTION "Open-source Dell toolbox: thermal control, power management"
     LANGUAGES CXX)
 
+if(NOT PROJECT_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+    message(FATAL_ERROR "PROJECT_VERSION must be X.Y.Z (3 numeric components), got '${PROJECT_VERSION}'")
+endif()
 foreach(ver_part ${PROJECT_VERSION_MAJOR} ${PROJECT_VERSION_MINOR} ${PROJECT_VERSION_PATCH})
     if(ver_part GREATER 65535)
         message(FATAL_ERROR "Windows VERSIONINFO component overflow: ${PROJECT_VERSION}")

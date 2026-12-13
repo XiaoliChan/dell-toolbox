@@ -100,6 +100,7 @@ MainWindow::MainWindow(HalSet hal, Controller* controller, ConfigStore* config, 
     buildTray();
 
     connect(m_controller, &Controller::snapshotUpdated, this, &MainWindow::onSnapshot);
+    connect(m_controller, &Controller::modeSelectionChanged, this, &MainWindow::syncTrayModes);
     // Tray radios + notification bubble on every profile change.
     connect(m_controller, &Controller::thermalModeChanged, this, &MainWindow::onThermalModeChanged);
     // Charging mode changes get their own bubble (works in monitor mode too).
@@ -114,6 +115,8 @@ MainWindow::MainWindow(HalSet hal, Controller* controller, ConfigStore* config, 
             const bool passive = m_hal.isConflictingAppRunning() && !m_config->loadForceControl();
             if (m_controller->passive() != passive)
                 m_controller->setPassive(passive);
+            if (m_trayModes)
+                m_trayModes->setEnabled(!passive);
             if (m_dashboard)
                 m_dashboard->setAwccPaused(passive);
         };
@@ -155,6 +158,10 @@ void MainWindow::buildTray() {
     auto* menu = new QMenu(this);
     m_trayMenu = menu;
     auto* modes = new QActionGroup(menu);
+    // Allow zero checked items when the active profile is Quiet/Cool/Performance.
+    modes->setExclusionPolicy(QActionGroup::ExclusionPolicy::ExclusiveOptional);
+    modes->setEnabled(!m_controller->passive());
+    m_trayModes = modes;
     const QList<QPair<QString, ThermalMode>> modeActions = {
         {thermalModeName(ThermalMode::Balanced), ThermalMode::Balanced},
         {thermalModeName(ThermalMode::GMode), ThermalMode::GMode},
@@ -185,7 +192,6 @@ void MainWindow::buildTray() {
 
 void MainWindow::setModeFromUi(ThermalMode mode) {
     m_controller->selectMode(mode);
-    syncTrayModes(mode);
 }
 
 void MainWindow::syncTrayModes(ThermalMode current) {
@@ -245,7 +251,7 @@ void MainWindow::onChargingModeChanged(const QString& mode) {
 
 void MainWindow::onSnapshot(const SystemSnapshot& s) {
     const auto cpu = s.tempOf(0x01);
-    int gpu = s.tempOf(0x06).value_or(s.gpu.tempC);
+    const int gpu = s.tempOf(0x06).value_or(s.gpu.tempC > 0 ? s.gpu.tempC : 0);
     paintTrayIcon(cpu.value_or(0), gpu);
     m_tray->setToolTip(QStringLiteral("CPU %1°C  GPU %2°C").arg(cpu.value_or(0)).arg(gpu));
 }

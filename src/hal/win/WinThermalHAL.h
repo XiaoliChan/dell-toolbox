@@ -24,7 +24,7 @@ public:
     bool setMode(ThermalMode mode) override;
     void pollPendingModeWrite() override;
     void cancelPendingModeWrite() override;
-    bool hasPendingModeWrite() const override { return m_perfCandidate >= 0; }
+    bool hasPendingModeWrite() const override { return m_perfCursor >= 0; }
     bool setFanPercent(FanId fan, int percent) override;
     bool available() override;
     bool supportsGMode() override { return m_gMode != TriState::No; }
@@ -33,8 +33,9 @@ public:
     int readGameShiftLatch() override;
 
 private:
-    bool startPerformanceCandidate(int first);
-    int m_perfCandidate = -1;
+    bool startPerformanceCandidate(int cursor);
+    int m_perfOrder[3] = {0, 1, 2};
+    int m_perfCursor = -1;
     int m_verifiedPerfIndex = -1;
     ModeWriteProbe m_perfProbe;
     QElapsedTimer m_perfProbeTimer;

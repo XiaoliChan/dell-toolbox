@@ -1,14 +1,12 @@
 #include "hal/win/DellAcpiChannel.h"
 
-#include <QLoggingCategory>
+#include "core/Logger.h"
 
-#include <atlcomcli.h>
 #include <comdef.h>
 
 namespace dtb::win {
 namespace {
-Q_LOGGING_CATEGORY(lcAcpi, "dtb.dellacpi")
-
+constexpr long kWmiNextTimeoutMs = 5000;
 constexpr wchar_t kInstanceName[] = L"ACPI\\PNP0C14\\0_0";
 
 // DA buffer offsets (packed, little endian) — see the docs reference above.
@@ -100,32 +98,26 @@ void DellAcpiChannel::initialize() {
     if (m_service.valid()) {
         m_valid = true;
         m_transport = QStringLiteral("dpm-service");
-        // The service validates the buffer length against its own DA
-        // descriptor; probe the usual sizes once with a harmless GET.
-        // An Invoke-level rejection (some COM+ installs refuse foreign
-        // callers outright) is size-independent: stop probing immediately
-        // and let the BFn WMI path take over - probing all nine sizes just
-        // spams the log.
-        const int candidates[] = {128, 256, 512, 1024, 2048, 4096, 6144, 8192, 64};
+        // Probe with battery GET (thermal GET errors while G-Mode is active)
+        // and only sizes >= 80 required by the 44B header + 36B DSCI template.
+        const int candidates[] = {128, 256, 512, 1024, 2048, 4096, 6144, 8192};
         for (int size : candidates) {
             m_bufferLength = size;
-            DellAcpiChannel::UsttModes probeModes;
-            if (getUsttModes(probeModes) && probeModes.error == 0) {
-                qCInfo(lcAcpi) << "Dell ACPI channel via DPM service, buffer" << m_bufferLength;
+            DellAcpiChannel::ChargeState probeState;
+            if (getChargeState(probeState) && probeState.error == 0 && probeState.mode != -1) {
+                dtbLog(info) << "Dell ACPI channel via DPM service, buffer" << m_bufferLength;
                 return;
             }
             if (m_service.rejecting())
                 break;
         }
-        // Service present but no size worked - keep probing the WMI path too.
+        // Service present but no size worked - clear state and try WMI path.
         m_valid = false;
+        m_transport.clear();
     }
 
     if (!m_wmi->valid())
         return;
-    // The BFn class is the actual requirement; WMI_Query only refines the
-    // buffer length. Some firmwares expose BFn without a well-formed
-    // WMI_Query instance, so probe before committing to BFn.
     Microsoft::WRL::ComPtr<IEnumWbemClassObject> probe;
     bool hasBFn = SUCCEEDED(m_wmi->services()->CreateInstanceEnum(
                                 _bstr_t(L"BFn"), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
@@ -133,10 +125,11 @@ void DellAcpiChannel::initialize() {
                && [&] {
                    Microsoft::WRL::ComPtr<IWbemClassObject> o;
                    ULONG n = 0;
-                   return SUCCEEDED(probe->Next(WBEM_INFINITE, 1, o.ReleaseAndGetAddressOf(), &n)) && n > 0;
+                   return SUCCEEDED(probe->Next(kWmiNextTimeoutMs, 1, o.ReleaseAndGetAddressOf(), &n))
+                          && n > 0;
                }();
     if (!hasBFn) {
-        qCInfo(lcAcpi) << "Dell ACPI-WMI: BFn class not present";
+        dtbLog(info) << "Dell ACPI-WMI: BFn class not present";
         return;
     }
     m_valid = true;
@@ -188,12 +181,12 @@ void DellAcpiChannel::initialize() {
             return;
         const unsigned int len = bytes[12] | (bytes[13] << 8) | (bytes[14] << 16)
                                | (unsigned int)(bytes[15] << 24);
-        if (len >= 44 && len <= 65536) {
+        if (len >= 80 && len <= 65536) {
             m_bufferLength = static_cast<int>(len);
             haveQdata = true;
-            qCInfo(lcAcpi) << "QDATA descriptor: version" << bytes[8] << "bufferLength" << len;
+            dtbLog(info) << "QDATA descriptor: version" << bytes[8] << "bufferLength" << len;
         } else {
-            qCWarning(lcAcpi) << "QDATA descriptor has unusable buffer length:" << len;
+            dtbLog(warn) << "QDATA descriptor has unusable buffer length:" << len;
         }
     };
     Microsoft::WRL::ComPtr<IEnumWbemClassObject> it;
@@ -202,56 +195,54 @@ void DellAcpiChannel::initialize() {
                                                         nullptr, it.GetAddressOf()))) {
         Microsoft::WRL::ComPtr<IWbemClassObject> obj;
         ULONG got = 0;
-        while (!haveQdata && SUCCEEDED(it->Next(WBEM_INFINITE, 1, obj.ReleaseAndGetAddressOf(), &got))
+        while (!haveQdata
+               && SUCCEEDED(it->Next(kWmiNextTimeoutMs, 1, obj.ReleaseAndGetAddressOf(), &got))
                && got > 0)
             onInstance(obj.Get());
     }
     bool probedOk = false;
-    if (!haveQdata) {
-        // No well-formed QDATA descriptor: discover the buffer length the
-        // firmware actually registered by probing with a harmless battery GET
-        // (battery, not thermal: the thermal GET reports an error while
-        // G-Mode is active, which would defeat the probe).
+    if (haveQdata) {
+        DellAcpiChannel::ChargeState probeState;
+        probedOk = getChargeState(probeState) && probeState.error == 0 && probeState.mode != -1;
+    }
+    if (!probedOk) {
         static const int kCandidates[] = {6144, 4096, 2048, 1024, 512, 256, 128};
         for (int size : kCandidates) {
+            if (haveQdata && size == m_bufferLength)
+                continue;
             m_bufferLength = size;
             DellAcpiChannel::ChargeState probeState;
             if (getChargeState(probeState) && probeState.error == 0 && probeState.mode != -1) {
-                qCInfo(lcAcpi) << "BFn buffer length probed:" << size;
+                dtbLog(info) << "BFn buffer length probed:" << size;
                 probedOk = true;
                 break;
             }
         }
     }
-    if (!haveQdata && !probedOk) {
-        // Do not leave a dead/stub BFn class marked valid: WinChargeHAL must
-        // be free to fall back to cctk.exe when BFn never answers.
+    if (!probedOk) {
+        // Do not leave an unresponsive BFn class marked valid: WinChargeHAL
+        // must be free to fall back to cctk.exe.
         m_valid = false;
         m_transport.clear();
         return;
     }
-    if (m_valid) {
-        m_transport = QStringLiteral("bfn-wmi");
-        qCInfo(lcAcpi) << "Dell ACPI-WMI channel ready via BFn, buffer" << m_bufferLength
-                       << (haveQdata ? "(qdata)" : "(probed)");
-    }
+    m_transport = QStringLiteral("bfn-wmi");
+    dtbLog(info) << "Dell ACPI-WMI channel ready via BFn, buffer" << m_bufferLength
+                 << (haveQdata ? "(qdata)" : "(probed)");
 }
 
 bool DellAcpiChannel::execute(std::vector<unsigned char>& buffer) {
     if (!m_valid || buffer.size() < buf::kStdSize) {
-        qCWarning(lcAcpi) << "DA execute: channel invalid or buffer short";
+        dtbLog(warn) << "DA execute: channel invalid or buffer short";
         return false;
     }
     if (m_transport == QLatin1String("dpm-service"))
         return m_service.execute(buffer);
     buffer.resize(m_bufferLength);
 
-    // Every failure point logs its step and HRESULT: the BFn path has never
-    // been observed succeeding on a real machine yet, and a silent false
-    // gives nothing to debug from.
     auto fail = [](const char* step, HRESULT hr) {
-        qCWarning(lcAcpi) << "DA execute failed at" << step << "hr=0x" << Qt::hex
-                          << static_cast<unsigned int>(hr);
+        dtbLog(warn) << "DA execute failed at" << step << "hr=0x" << Qt::hex
+                     << static_cast<unsigned int>(hr);
         return false;
     };
 
@@ -290,7 +281,7 @@ bool DellAcpiChannel::execute(std::vector<unsigned char>& buffer) {
 
     Microsoft::WRL::ComPtr<IWbemClassObject> bfnClass;
     hr = m_wmi->services()->GetObject(_bstr_t(L"BFn"), 0, nullptr, bfnClass.GetAddressOf(), nullptr);
-    if (FAILED(hr))
+    if (FAILED(hr) || !bfnClass)
         return fail("GetObject(BFn)", hr);
     Microsoft::WRL::ComPtr<IWbemClassObject> inSig;
     hr = bfnClass->GetMethod(_bstr_t(L"DoBFn"), 0, inSig.GetAddressOf(), nullptr);
@@ -299,7 +290,7 @@ bool DellAcpiChannel::execute(std::vector<unsigned char>& buffer) {
 
     Microsoft::WRL::ComPtr<IWbemClassObject> obj;
     ULONG got = 0;
-    while (SUCCEEDED(it->Next(WBEM_INFINITE, 1, obj.ReleaseAndGetAddressOf(), &got)) && got > 0) {
+    while (SUCCEEDED(it->Next(kWmiNextTimeoutMs, 1, obj.ReleaseAndGetAddressOf(), &got)) && got > 0) {
         VARIANT name;
         VariantInit(&name);
         if (FAILED(obj->Get(L"InstanceName", 0, &name, nullptr, nullptr))) {
@@ -369,7 +360,7 @@ bool DellAcpiChannel::execute(std::vector<unsigned char>& buffer) {
         memcpy(buffer.data(), result.data(), n);
         return true;
     }
-    qCWarning(lcAcpi) << "DA execute failed: no matching BFn instance";
+    dtbLog(warn) << "DA execute failed: no matching BFn instance";
     return false;
 }
 

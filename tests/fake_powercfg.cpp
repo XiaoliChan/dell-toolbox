@@ -23,7 +23,9 @@ int main(int argc, char** argv) {
                 return 2;
             QThread::msleep(10);
         }
-        std::puts("381b4222-f694-41f0-9685-ff5bb260df2e (Balanced)");
+        const bool markActive = QFile::exists(dir + QStringLiteral("/mark_active"));
+        std::puts(markActive ? "381b4222-f694-41f0-9685-ff5bb260df2e (Balanced (Dell)) *"
+                             : "381b4222-f694-41f0-9685-ff5bb260df2e (Balanced)");
         std::puts("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c (High performance)");
     } else if (args.value(0) == QStringLiteral("/getactivescheme")) {
         std::puts("00000000-0000-0000-0000-000000000001 (Other)");

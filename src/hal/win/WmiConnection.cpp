@@ -4,6 +4,7 @@
 
 namespace dtb::win {
 namespace {
+constexpr long kWmiNextTimeoutMs = 5000;
 
 std::optional<int> variantInt(const VARIANT& v) {
     switch (v.vt) {
@@ -101,7 +102,7 @@ std::optional<int> WmiConnection::callInstanceMethod(const wchar_t* className, c
     std::optional<int> result;
     Microsoft::WRL::ComPtr<IWbemClassObject> instance;
     ULONG returned = 0;
-    while (SUCCEEDED(instances->Next(WBEM_INFINITE, 1, instance.ReleaseAndGetAddressOf(), &returned))
+    while (SUCCEEDED(instances->Next(kWmiNextTimeoutMs, 1, instance.ReleaseAndGetAddressOf(), &returned))
            && returned > 0) {
         VARIANT path;
         VariantInit(&path);
@@ -179,7 +180,7 @@ bool WmiConnection::execQuery(const wchar_t* wql,
         return false;
     Microsoft::WRL::ComPtr<IWbemClassObject> obj;
     ULONG returned = 0;
-    while (SUCCEEDED(results->Next(WBEM_INFINITE, 1, obj.ReleaseAndGetAddressOf(), &returned)) && returned > 0)
+    while (SUCCEEDED(results->Next(kWmiNextTimeoutMs, 1, obj.ReleaseAndGetAddressOf(), &returned)) && returned > 0)
         fn(obj.Get());
     return true;
 }

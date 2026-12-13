@@ -1,16 +1,18 @@
 #include "hal/win/WinGpuHAL.h"
-#include "hal/win/NvApiTypes.h"
-
-#include <QString>
 
 #include <windows.h>
 
 namespace dtb::win {
 namespace {
+constexpr qint64 kRetryBackoffMs = 30'000;
+constexpr unsigned int kNvApiThermalTargetAll = 15u;
+constexpr int kNvmlErrorUninitialized = 1;
+constexpr int kNvmlErrorGpuIsLost = 15;
 
 template <typename Fn>
 Fn query(void* module, unsigned int id) {
-    const auto queryInterface = reinterpret_cast<NvApi_QueryInterface_t>(GetProcAddress(static_cast<HMODULE>(module), "nvapi_QueryInterface"));
+    const auto queryInterface = reinterpret_cast<NvApi_QueryInterface_t>(
+        GetProcAddress(static_cast<HMODULE>(module), "nvapi_QueryInterface"));
     if (!queryInterface)
         return nullptr;
     return reinterpret_cast<Fn>(queryInterface(id));
@@ -21,19 +23,13 @@ WinGpuHAL::WinGpuHAL() = default;
 
 WinGpuHAL::~WinGpuHAL() {
     if (m_nvml) {
-        if (m_nvmlInited) {
-            auto shutdown = reinterpret_cast<int (*)()>(
-                GetProcAddress(static_cast<HMODULE>(m_nvml), "nvmlShutdown"));
-            if (shutdown)
-                shutdown();
-        }
+        if (m_nvmlInited && m_fnNvmlShutdown)
+            m_fnNvmlShutdown();
         FreeLibrary(static_cast<HMODULE>(m_nvml));
     }
     if (m_nvapi) {
-        if (m_nvapiInited) {
-            if (auto unload = query<int (*)()>(m_nvapi, kIdUnload))
-                unload();
-        }
+        if (m_nvapiInited && m_fnUnload)
+            m_fnUnload();
         FreeLibrary(static_cast<HMODULE>(m_nvapi));
     }
 }
@@ -41,34 +37,43 @@ WinGpuHAL::~WinGpuHAL() {
 bool WinGpuHAL::available() { return ensureLoaded(); }
 
 bool WinGpuHAL::ensureLoaded() {
-    if (m_loaded)
-        return m_gpuHandle != nullptr;
-    if (m_loadFailed)
+    if (m_gpuHandle)
+        return true;
+    if (m_nvapiMissing)
         return false;
-    m_loaded = true;
-
-    HMODULE module = LoadLibraryExW(L"nvapi64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!module) {
-        m_loadFailed = true;
-        return false; // no NVIDIA driver present; not an error on hybrid GPUs
-    }
-    m_nvapi = module;
-
-    auto init = query<NvApi_Initialize_t>(module, kIdInitialize);
-    if (!init || init() != 0) {
-        m_loadFailed = true;
+    if (m_nvapiRetryTimer.isValid() && m_nvapiRetryTimer.elapsed() < kRetryBackoffMs)
         return false;
+
+    if (!m_nvapi) {
+        HMODULE module = LoadLibraryExW(L"nvapi64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!module) {
+            m_nvapiMissing = true;
+            return false; // no NVIDIA driver present; not an error on hybrid GPUs
+        }
+        m_nvapi = module;
     }
-    m_nvapiInited = true;
-    auto enumerate = query<NvApi_EnumPhysicalGPUs_t>(module, kIdEnumPhysicalGPUs);
+
+    if (!m_nvapiInited) {
+        auto init = query<NvApi_Initialize_t>(m_nvapi, kIdInitialize);
+        if (!init || init() != 0) {
+            m_nvapiRetryTimer.start();
+            return false;
+        }
+        m_nvapiInited = true;
+        m_fnUnload = query<int (*)()>(m_nvapi, kIdUnload);
+        m_fnPstates = query<NvApi_GetDynamicPstatesInfoEx_t>(m_nvapi, kIdGetDynamicPstatesInfoEx);
+        m_fnThermal = query<NvApi_GetThermalSettings_t>(m_nvapi, kIdGetThermalSettings);
+    }
+
+    auto enumerate = query<NvApi_EnumPhysicalGPUs_t>(m_nvapi, kIdEnumPhysicalGPUs);
     if (!enumerate) {
-        m_loadFailed = true;
+        m_nvapiRetryTimer.start();
         return false;
     }
     void* handles[64] = {};
     unsigned int count = 0;
     if (enumerate(handles, &count) != 0 || count == 0) {
-        m_loadFailed = true;
+        m_nvapiRetryTimer.start();
         return false;
     }
     m_gpuHandle = handles[0];
@@ -80,63 +85,81 @@ GpuInfo WinGpuHAL::read() {
     if (!ensureLoaded())
         return info;
 
-    auto pstates = query<NvApi_GetDynamicPstatesInfoEx_t>(m_nvapi, kIdGetDynamicPstatesInfoEx);
-    if (pstates) {
+    if (m_fnPstates) {
         NvGpuDynamicPstatesInfoEx ex = {};
         ex.version = sizeof(ex) | 0x10000; // MAKE_NVAPI_VERSION(..., 1)
-        if (pstates(m_gpuHandle, &ex) == 0 && (ex.util[0].present & 1u) && ex.util[0].percentage <= 100)
+        if (m_fnPstates(m_gpuHandle, &ex) == 0 && (ex.util[0].present & 1u) && ex.util[0].percentage <= 100)
             info.utilPercent = static_cast<int>(ex.util[0].percentage);
     }
-    auto thermal = query<NvApi_GetThermalSettings_t>(m_nvapi, kIdGetThermalSettings);
-    if (thermal) {
+    if (m_fnThermal) {
         NvGpuThermalSettings ts = {};
         ts.version = sizeof(ts) | 0x20000; // MAKE_NVAPI_VERSION(..., 2)
-        if (thermal(m_gpuHandle, 0, &ts) == 0 && ts.count >= 1 && ts.count <= 3 && ts.sensor[0].target == 1)
-            info.tempC = ts.sensor[0].currentTemp;
+        if (m_fnThermal(m_gpuHandle, kNvApiThermalTargetAll, &ts) == 0 && ts.count >= 1 && ts.count <= 3) {
+            for (unsigned int i = 0; i < ts.count; ++i) {
+                if (ts.sensor[i].target == 1) {
+                    info.tempC = ts.sensor[i].currentTemp;
+                    break;
+                }
+            }
+        }
     }
     info.powerW = readPowerW();
     return info;
 }
 
-// Power draw comes from NVML (nvml.dll ships with the NVIDIA driver), the
-// same source HWiNFO-style monitors use. NVAPI's power surface is unstable
-// across driver versions, so it is not used here.
+// Power draw comes from NVML (nvml.dll ships with the NVIDIA driver).
 int WinGpuHAL::readPowerW() {
-    if (m_nvmlFailed)
+    if (m_nvmlMissing)
+        return -1;
+    if (!m_nvmlInited && m_nvmlRetryTimer.isValid() && m_nvmlRetryTimer.elapsed() < kRetryBackoffMs)
         return -1;
     if (!m_nvml) {
         m_nvml = LoadLibraryExW(L"nvml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!m_nvml) {
-            m_nvmlFailed = true;
+            m_nvmlMissing = true;
+            return -1;
+        }
+        auto mod = static_cast<HMODULE>(m_nvml);
+        m_fnNvmlInit = reinterpret_cast<NvmlInitV2_t>(GetProcAddress(mod, "nvmlInit_v2"));
+        m_fnNvmlShutdown = reinterpret_cast<NvmlShutdown_t>(GetProcAddress(mod, "nvmlShutdown"));
+        m_fnNvmlHandle = reinterpret_cast<NvmlDeviceGetHandleByIndexV2_t>(
+            GetProcAddress(mod, "nvmlDeviceGetHandleByIndex_v2"));
+        m_fnNvmlPower = reinterpret_cast<NvmlDeviceGetPowerUsage_t>(
+            GetProcAddress(mod, "nvmlDeviceGetPowerUsage"));
+        if (!m_fnNvmlInit || !m_fnNvmlHandle || !m_fnNvmlPower) {
+            m_nvmlMissing = true;
             return -1;
         }
     }
-    typedef int (*NvmlInitV2_t)();
-    typedef int (*NvmlDeviceGetHandleByIndexV2_t)(unsigned int, void**);
-    typedef int (*NvmlDeviceGetPowerUsage_t)(void*, unsigned int*);
-    auto init = reinterpret_cast<NvmlInitV2_t>(GetProcAddress(static_cast<HMODULE>(m_nvml), "nvmlInit_v2"));
-    auto handle = reinterpret_cast<NvmlDeviceGetHandleByIndexV2_t>(
-        GetProcAddress(static_cast<HMODULE>(m_nvml), "nvmlDeviceGetHandleByIndex_v2"));
-    auto power = reinterpret_cast<NvmlDeviceGetPowerUsage_t>(
-        GetProcAddress(static_cast<HMODULE>(m_nvml), "nvmlDeviceGetPowerUsage"));
-    if (!init || !handle || !power) {
-        m_nvmlFailed = true;
-        return -1;
-    }
-    // nvmlInit_v2 is latched per instance but retried until it succeeds: a
-    // function-local static would hard-disable power reporting for the whole
-    // session if the driver was not ready at the very first read.
     if (!m_nvmlInited) {
-        if (init() != 0)
+        if (m_fnNvmlInit() != 0) {
+            m_nvmlRetryTimer.start();
             return -1;
+        }
         m_nvmlInited = true;
     }
     void* device = nullptr;
-    if (handle(0, &device) != 0)
+    int rc = m_fnNvmlHandle(0, &device);
+    if (rc != 0) {
+        if (rc == kNvmlErrorUninitialized || rc == kNvmlErrorGpuIsLost) {
+            if (m_fnNvmlShutdown)
+                m_fnNvmlShutdown();
+            m_nvmlInited = false;
+            m_nvmlRetryTimer.start();
+        }
         return -1;
+    }
     unsigned int milliwatts = 0;
-    if (power(device, &milliwatts) != 0)
+    rc = m_fnNvmlPower(device, &milliwatts);
+    if (rc != 0) {
+        if (rc == kNvmlErrorUninitialized || rc == kNvmlErrorGpuIsLost) {
+            if (m_fnNvmlShutdown)
+                m_fnNvmlShutdown();
+            m_nvmlInited = false;
+            m_nvmlRetryTimer.start();
+        }
         return -1;
+    }
     return static_cast<int>(milliwatts / 1000);
 }
 

@@ -1,13 +1,12 @@
 #include "hal/win/DpmServiceClient.h"
 
-#include <QLoggingCategory>
+#include "core/Logger.h"
 
 #include <windows.h>
 #include <objbase.h>
 
 namespace dtb::win {
 namespace {
-Q_LOGGING_CATEGORY(lcDpm, "dtb.dpmservice")
 
 constexpr wchar_t kProgId[] = L"Dell.CommandPowerManager.Service.ComponentService";
 
@@ -21,6 +20,11 @@ IDispatch* dispatchFromProgId(const wchar_t* progId) {
         return nullptr;
     return dispatch;
 }
+
+bool isFatalRejection(HRESULT hr) {
+    return hr == E_ACCESSDENIED || hr == CO_E_SERVER_EXEC_FAILURE
+           || HRESULT_FACILITY(hr) == FACILITY_RPC;
+}
 } // namespace
 
 DpmServiceClient::~DpmServiceClient() {
@@ -33,19 +37,19 @@ void DpmServiceClient::initialize() {
         return;
     IDispatch* dispatch = dispatchFromProgId(kProgId);
     if (!dispatch) {
-        qCInfo(lcDpm) << "DPM ComponentService not present";
+        dtbLog(info) << "DPM ComponentService not present";
         return;
     }
     wchar_t* names[1] = {const_cast<wchar_t*>(L"ExecuteDACommand")};
     DISPID dispid = DISPID_UNKNOWN;
     if (FAILED(dispatch->GetIDsOfNames(IID_NULL, names, 1, LOCALE_USER_DEFAULT, &dispid))) {
         dispatch->Release();
-        qCInfo(lcDpm) << "DPM ComponentService: ExecuteDACommand not found";
+        dtbLog(info) << "DPM ComponentService: ExecuteDACommand not found";
         return;
     }
     m_dispatch = dispatch;
     m_dispid = dispid;
-    qCInfo(lcDpm) << "DPM ComponentService channel ready";
+    dtbLog(info) << "DPM ComponentService channel ready";
 }
 
 bool DpmServiceClient::execute(std::vector<unsigned char>& buffer) {
@@ -65,17 +69,17 @@ bool DpmServiceClient::execute(std::vector<unsigned char>& buffer) {
     VARIANT arg;
     VariantInit(&arg);
     arg.vt = VT_BYREF | VT_ARRAY | VT_UI1;
-    arg.pparray = &psa; // VT_BYREF|VT_ARRAY: pointer to the safearray pointer
+    arg.pparray = &psa;
 
-    DISPPARAMS params = {&arg, nullptr, 1, 0}; // positional method argument
+    DISPPARAMS params = {&arg, nullptr, 1, 0};
     EXCEPINFO excep = {};
     VARIANT result;
     VariantInit(&result);
     HRESULT hr = dispatch->Invoke(m_dispid, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &params,
-                                    &result, &excep, nullptr);
+                                  &result, &excep, nullptr);
     if (hr == DISP_E_EXCEPTION && excep.bstrDescription) {
-        qCWarning(lcDpm) << "ExecuteDACommand exception:"
-                         << QString::fromWCharArray(excep.bstrDescription);
+        dtbLog(debug) << "ExecuteDACommand exception:"
+                      << QString::fromWCharArray(excep.bstrDescription);
     }
     SysFreeString(excep.bstrDescription);
     SysFreeString(excep.bstrSource);
@@ -83,11 +87,14 @@ bool DpmServiceClient::execute(std::vector<unsigned char>& buffer) {
     VariantClear(&result);
     if (FAILED(hr)) {
         SafeArrayDestroy(psa);
-        m_rejecting = true; // one rejection means all will be: stop size probes
-        // Keep the log readable: warn on the first rejection only.
+        // Only abort remaining size probes on permission/RPC rejections;
+        // DISP_E_EXCEPTION / E_INVALIDARG can be a size-specific mismatch.
+        if (isFatalRejection(hr))
+            m_rejecting = true;
         if (!m_warnedInvoke) {
-            qCWarning(lcDpm) << "ExecuteDACommand invoke failed 0x" << Qt::hex << hr
-                             << "- DPM service rejects DA calls, using BFn WMI instead";
+            dtbLog(warn) << "ExecuteDACommand invoke failed 0x" << Qt::hex << hr
+                         << (m_rejecting ? "- DPM service rejects DA calls, falling back to BFn WMI"
+                                         : "- retrying remaining buffer sizes");
             m_warnedInvoke = true;
         }
         return false;

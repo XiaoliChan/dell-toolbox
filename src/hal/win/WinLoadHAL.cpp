@@ -21,8 +21,8 @@ WinLoadHAL::WinLoadHAL() {
         return;
     }
     // Prime the first baseline sample so the initial cpuLoadPercent() read
-    // (including one-shot --doctor checks) produces a valid rate delta.
-    PdhCollectQueryData(static_cast<PDH_HQUERY>(m_query));
+    // produces a valid rate delta once a clock tick has elapsed.
+    m_primed = PdhCollectQueryData(static_cast<PDH_HQUERY>(m_query)) == ERROR_SUCCESS;
     m_ready = true;
 }
 
@@ -34,6 +34,10 @@ WinLoadHAL::~WinLoadHAL() {
 int WinLoadHAL::cpuLoadPercent() {
     if (!m_ready)
         return -1;
+    if (!m_primed) {
+        m_primed = PdhCollectQueryData(static_cast<PDH_HQUERY>(m_query)) == ERROR_SUCCESS;
+        return -1;
+    }
     if (PdhCollectQueryData(static_cast<PDH_HQUERY>(m_query)) != ERROR_SUCCESS)
         return -1;
     PDH_FMT_COUNTERVALUE value = {};

@@ -277,9 +277,9 @@ void DashboardPage::applyTempStats(QLabel* big, QLabel* chip, QLabel* high, QLab
 }
 
 void DashboardPage::onSnapshot(const SystemSnapshot& s) {
-    // Chips mirror the live controller state every tick - no signal
-    // dependency, so they can never be stuck on '-'.
-    m_thermalChip->setText(thermalModeName(m_controller->baseline()->mode()));
+    // Chips mirror the live controller state every tick (including active game
+    // scene overrides) - no signal dependency, so they can never be stale.
+    m_thermalChip->setText(thermalModeName(m_controller->effectiveMode()));
     // Power plan chip: shows "AWCC (monitor)" when passive without an owned
     // plan, otherwise the active Windows power plan name.
     const QString plan = m_controller->activePlanName();

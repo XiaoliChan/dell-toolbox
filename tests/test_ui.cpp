@@ -6,6 +6,7 @@
 #include "hal/mock/MockHal.h"
 #include "ui/Theme.h"
 #include "ui/pages/BatteryPage.h"
+#include "ui/pages/DashboardPage.h"
 #include "ui/pages/PerformancePage.h"
 #include "ui/pages/SettingsPage.h"
 #include "ui/pages/ThermalPage.h"
@@ -121,6 +122,44 @@ private slots:
         standard->click();
         QVERIFY(adaptive->isChecked());
         QVERIFY(!standard->isChecked());
+        QVERIFY(page.m_modesSource->text().contains("not applied"));
+
+        mock.chargeWritesSucceed = true;
+        standard->click();
+        QVERIFY(standard->isChecked());
+        QVERIFY(page.m_modesSource->text().startsWith("Backend:"));
+    }
+
+    void customPlanSelectionPreservedAcrossRefresh() {
+        QTemporaryDir dir;
+        ConfigStore cfg(dir.filePath("test.ini"));
+        MockHal mock;
+        const auto hal = mock.makeSet();
+        Controller controller(hal, &cfg);
+        controller.setPowerCfgProgram(QString::fromUtf8(DTB_FAKE_POWERCFG_PATH));
+        ThermalPage page(hal, &controller, &cfg);
+        settleReadQueries(controller);
+        QVector<PowerPlanEntry> plans{{"a", "Balanced", false}, {"b", "High performance", true}};
+        page.updateCustomPlans(plans, QStringLiteral("B"));
+        QCOMPARE(page.m_customPlanCombo->currentData().toString(), QStringLiteral("b"));
+    }
+
+    void dashboardShowsGModeDuringActiveScene() {
+        QTemporaryDir dir;
+        ConfigStore cfg(dir.filePath("test.ini"));
+        cfg.savePowerPlanSync(false);
+        cfg.saveMode(ThermalMode::Balanced);
+        MockHal mock;
+        const auto hal = mock.makeSet();
+        Controller controller(hal, &cfg);
+        controller.setPowerCfgProgram(QString::fromUtf8(DTB_FAKE_POWERCFG_PATH));
+        auto params = controller.scene()->params();
+        params.enterDebounceS = 1;
+        controller.scene()->setParams(params);
+        DashboardPage page(hal, &controller, &cfg);
+        mock.state.gpu.utilPercent = 90;
+        controller.tickOnce();
+        QCOMPARE(page.m_thermalChip->text(), QStringLiteral("G-Mode"));
     }
 };
 } // namespace dtb::ui

@@ -75,13 +75,33 @@ private slots:
             QSettings raw(path, QSettings::IniFormat);
             raw.setValue("dtb/mode", 42);
             raw.setValue("dtb/fan/51/curve", "garbage,not:numbers");
+            raw.setValue("dtb/scene/gpuEnter", "notanumber");
+            raw.setValue("dtb/scene/gpuExit", 95);
             raw.setValue("dtb/logLevel", 99);
             raw.sync();
         }
         ConfigStore c(path);
         QCOMPARE(c.loadMode(), ThermalMode::Balanced);
         QCOMPARE(c.loadCurve(0x33).points(), FanCurve::defaultCurve().points());
+        const SceneParams sp = c.loadSceneParams();
+        QCOMPARE(sp.gpuEnterThreshold, 60);
+        QCOMPARE(sp.gpuExitThreshold, 60); // clamped <= gpuEnterThreshold
         QCOMPARE(c.loadLogLevel(), 3);
+    }
+
+    void unquotedCommaIniValuesParseCleanly() {
+        const QString path = tempIniPath();
+        {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write("[dtb]\n"
+                    "fan/51/curve=45:35,75:80\n"
+                    "scene/processes=alpha.exe,beta.exe\n");
+        }
+        ConfigStore c(path);
+        const QList<QPair<int, int>> expected{{45, 35}, {75, 80}};
+        QCOMPARE(c.loadCurve(0x33).points(), expected);
+        QCOMPARE(c.loadSceneParams().gameProcesses, QStringList({"alpha.exe", "beta.exe"}));
     }
 
     void invalidCurveIsNotPersisted() {

@@ -59,6 +59,7 @@ public:
     static QString formatPointList(const QList<QPair<int, int>>& pts);
 
 private:
+    QString readCommaString(const QString& key) const;
     QSettings m_s;
 };
 

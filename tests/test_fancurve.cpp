@@ -70,6 +70,17 @@ private slots:
         QVERIFY(!c.valid());
     }
 
+    void rejectsExtremeTemperaturesAndRoundsDescendingSymmetrically() {
+        FanCurve bad;
+        bad.setPoints({{-2000000000, 30}, {2000000000, 100}});
+        QVERIFY(!bad.valid());
+        QCOMPARE(bad.percentFor(50, false), 100);
+
+        FanCurve desc;
+        desc.setPoints({{40, 80}, {60, 40}});
+        QCOMPARE(desc.percentFor(50, false), 60);
+    }
+
     void tempOfRejectsFailedSensorReadings() {
         SystemSnapshot s;
         s.sensors.push_back({0x01, 82});

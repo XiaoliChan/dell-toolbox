@@ -29,14 +29,14 @@ std::optional<int> queryCycleCountFromDriver() {
             break;
         DWORD needed = 0;
         SetupDiGetDeviceInterfaceDetailW(devInfo, &ifData, nullptr, 0, &needed, nullptr);
-        if (needed == 0)
+        if (needed < sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W))
             continue;
         std::vector<BYTE> buf(needed, 0);
         auto* detail = reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W*>(buf.data());
         detail->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
         if (!SetupDiGetDeviceInterfaceDetailW(devInfo, &ifData, detail, needed, nullptr, nullptr))
             continue;
-        HANDLE handle = CreateFileW(detail->DevicePath, GENERIC_READ | GENERIC_WRITE,
+        HANDLE handle = CreateFileW(detail->DevicePath, GENERIC_READ,
                                     FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
         if (handle == INVALID_HANDLE_VALUE)
             continue;
@@ -126,26 +126,33 @@ BatteryInfo WinBatteryHAL::read() {
     });
 
     if (!info.present) {
-        m_cycleCountProbed = false;
+        m_cycleProbed = false;
         m_cachedCycleCount = -1;
         return info;
     }
 
     // Cycle count: prefer the driver value (official-aligned); fall back to
-    // the Dell BatteryCycleCount WMI class. Probe once per battery presence
-    // rather than hammering SetupDi + kernel IOCTLs every 1 Hz tick.
+    // the Dell BatteryCycleCount WMI class. Retry every 30s on failure and
+    // refresh every 10 min on success rather than hammering IOCTLs at 1 Hz.
     if (info.cycleCount <= 0) {
-        if (!m_cycleCountProbed) {
-            m_cycleCountProbed = true;
+        constexpr qint64 kRetryIntervalMs = 30'000;
+        constexpr qint64 kRefreshIntervalMs = 600'000;
+        const qint64 interval = m_cachedCycleCount > 0 ? kRefreshIntervalMs : kRetryIntervalMs;
+        if (!m_cycleProbed || m_cycleProbeTimer.elapsed() >= interval) {
+            m_cycleProbed = true;
+            m_cycleProbeTimer.restart();
+            int probed = -1;
             if (const auto viaDriver = queryCycleCountFromDriver()) {
-                m_cachedCycleCount = *viaDriver;
+                probed = *viaDriver;
             } else {
                 m_wmi->execQuery(L"SELECT * FROM BatteryCycleCount", [&](IWbemClassObject* obj) {
                     const auto v = WmiConnection::readIntProp(obj, L"CycleCount");
-                    if (v && *v > 0 && m_cachedCycleCount <= 0)
-                        m_cachedCycleCount = *v;
+                    if (v && *v > 0 && probed <= 0)
+                        probed = *v;
                 });
             }
+            if (probed > 0)
+                m_cachedCycleCount = probed;
         }
         if (m_cachedCycleCount > 0)
             info.cycleCount = m_cachedCycleCount;

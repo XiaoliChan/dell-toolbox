@@ -84,23 +84,25 @@ ThermalPage::ThermalPage(HalSet hal, Controller* controller, ConfigStore* config
     layout->addWidget(buildSceneCard());
 
     connect(controller, &Controller::snapshotUpdated, this, &ThermalPage::onSnapshot);
-    // Settings "Reset to defaults": re-read every control from the reloaded
-    // config (boost sliders back to Auto, curves/mode combo re-synced).
     connect(controller, &Controller::configReloaded, this, &ThermalPage::onConfigReloaded);
+    connect(controller, &Controller::modeSelectionChanged, this,
+            [this](ThermalMode mode) { onModeAdopted(mode, false); });
     connect(controller, &Controller::thermalModeChanged, this, &ThermalPage::onModeAdopted);
-    // Page-wide: also covers the curves card (mode/style combos, boost
-    // sliders) - a wheel there would silently change the fan minimum.
     WheelGuard::apply(this);
 }
 
-void ThermalPage::updateCustomPlans(const QVector<PowerPlanEntry>& plans) {
+void ThermalPage::updateCustomPlans(const QVector<PowerPlanEntry>& plans, const QString& activeGuid) {
     if (!m_customPlanCombo || m_customPlanCombo->view()->isVisible() || plans.isEmpty())
         return;
     const QSignalBlocker block(m_customPlanCombo);
     m_customPlanCombo->clear();
-    for (const auto& plan : plans)
-        m_customPlanCombo->addItem(plan.name, plan.guid);
-    m_customPlanCombo->setCurrentIndex(-1);
+    int activeIndex = -1;
+    for (int i = 0; i < plans.size(); ++i) {
+        m_customPlanCombo->addItem(plans[i].name, plans[i].guid);
+        if (!activeGuid.isEmpty() && plans[i].guid.compare(activeGuid, Qt::CaseInsensitive) == 0)
+            activeIndex = i;
+    }
+    m_customPlanCombo->setCurrentIndex(activeIndex);
 }
 
 void ThermalPage::onModeAdopted(ThermalMode mode, bool external) {
@@ -121,6 +123,7 @@ void ThermalPage::addProfile(QButtonGroup* group, QVBoxLayout* layout, ThermalMo
                              const QString& title, const QString& description) {
     auto* radio = new QRadioButton(title, this);
     radio->setChecked(m_config->loadMode() == mode);
+    radio->setEnabled(!m_controller->passive());
     group->addButton(radio);
     layout->addWidget(radio);
     auto* desc = new QLabel(description, this);
@@ -159,10 +162,9 @@ void ThermalPage::addProfile(QButtonGroup* group, QVBoxLayout* layout, ThermalMo
             if (!guid.isEmpty() && !m_controller->passive())
                 m_controller->setActivePlan(guid, nullptr);
         });
-        connect(m_controller, &Controller::powerPlansUpdated, this,
-                [this](const QVector<PowerPlanEntry>& plans, const QString&) { updateCustomPlans(plans); });
+        connect(m_controller, &Controller::powerPlansUpdated, this, &ThermalPage::updateCustomPlans);
         if (!m_controller->powerPlans().isEmpty())
-            updateCustomPlans(m_controller->powerPlans());
+            updateCustomPlans(m_controller->powerPlans(), m_controller->activePlanGuid());
         else
             m_controller->requestPowerPlansRefresh();
     }
@@ -331,9 +333,12 @@ QWidget* ThermalPage::buildCurvesCard() {
 }
 
 void ThermalPage::saveBoosts() {
+    if (m_boostDebounce)
+        m_boostDebounce->stop();
     for (const auto& entry : m_boostSliders) {
         const int v = entry.second->value();
-        m_config->saveFanBoost(entry.first, v);
+        if (m_config->loadFanBoost(entry.first) != v)
+            m_config->saveFanBoost(entry.first, v);
         m_controller->setFanBoost(entry.first, v);
     }
 }
@@ -484,6 +489,15 @@ void ThermalPage::onCurveEdited(FanId fan, const QList<QPair<int, int>>& points)
 }
 
 void ThermalPage::onSceneParamsChanged() {
+    if (m_gpuExit->value() > m_gpuEnter->value()) {
+        if (sender() == m_gpuEnter) {
+            const QSignalBlocker block(m_gpuExit);
+            m_gpuExit->setValue(m_gpuEnter->value());
+        } else {
+            const QSignalBlocker block(m_gpuEnter);
+            m_gpuEnter->setValue(m_gpuExit->value());
+        }
+    }
     SceneParams p = m_config->loadSceneParams(); // keep enabled/others, update edited fields
     p.gpuEnterThreshold = m_gpuEnter->value();
     p.gpuExitThreshold = m_gpuExit->value();
@@ -550,7 +564,11 @@ void ThermalPage::onSceneReset() {
 
 void ThermalPage::onSnapshot(const SystemSnapshot& s) {
     Q_UNUSED(s);
-    if (m_customPlanCombo) m_customPlanCombo->setEnabled(!m_controller->passive());
+    const bool active = !m_controller->passive();
+    for (QRadioButton* radio : m_modeRadios)
+        radio->setEnabled(active);
+    if (m_customPlanCombo)
+        m_customPlanCombo->setEnabled(active);
     // Surface mode-write failures (e.g. G-Mode on unsupported machines) and
     // the automatic G-Mode -> Performance fallback.
     const auto failed = m_controller->failedMode();

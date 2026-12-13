@@ -28,6 +28,24 @@ private slots:
         QCOMPARE(mock.writes.size(), 2);
     }
 
+    void autoAdvanceTimerStopsOnDestroyAndRestart() {
+        int calls = 0;
+        {
+            dtb::MockHal mock;
+            mock.setScenario([&](dtb::SystemSnapshot&, int) { ++calls; });
+            mock.enableAutoAdvance(1);
+            QTRY_VERIFY_WITH_TIMEOUT(calls > 1, 1000);
+            calls = 0;
+            mock.enableAutoAdvance(60000);
+            QCOMPARE(calls, 1);
+            QTest::qWait(25);
+            QCOMPARE(calls, 1);
+        }
+        const int afterDestroy = calls;
+        QTest::qWait(25);
+        QCOMPARE(calls, afterDestroy);
+    }
+
     void mockScenarioAndWriteContracts() {
         dtb::MockHal hal;
         hal.setScenario([](dtb::SystemSnapshot& s, int tick) {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QActionGroup>
 #include <QLabel>
 #include <QListWidget>
 #include <QMainWindow>
@@ -48,6 +49,7 @@ private:
     QStackedWidget* m_stack = nullptr;
     QSystemTrayIcon* m_tray = nullptr;
     QMenu* m_trayMenu = nullptr;
+    QActionGroup* m_trayModes = nullptr;
     bool m_trayNoticeShown = false;
 };
 

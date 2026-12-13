@@ -10,6 +10,12 @@ SceneDetector::SceneDetector(SceneParams p) : m_params(std::move(p)) {
     rebuildNormalizedProcesses();
 }
 
+void SceneDetector::reset() {
+    m_inScene = false;
+    m_streak = 0;
+    m_trigger.clear();
+}
+
 void SceneDetector::setParams(SceneParams p) {
     m_params = std::move(p);
     rebuildNormalizedProcesses();
@@ -17,17 +23,17 @@ void SceneDetector::setParams(SceneParams p) {
         // Disabling must leave the scene immediately: the control loop skips
         // onTick() while disabled, so without this reset G-Mode would stay
         // pinned instead of falling back to the selected profile.
-        m_inScene = false;
-        m_streak = 0;
-        m_trigger.clear();
+        reset();
     }
 }
 
 QString SceneDetector::normalizeProcessName(const QString& pathOrName) {
     QString s = pathOrName.trimmed();
+    if (s.size() >= 2 && s.front() == QLatin1Char('"') && s.back() == QLatin1Char('"'))
+        s = s.mid(1, s.size() - 2).trimmed();
     const int slash = std::max(s.lastIndexOf(QLatin1Char('/')), s.lastIndexOf(QLatin1Char('\\')));
     if (slash >= 0)
-        s = s.mid(slash + 1);
+        s = s.mid(slash + 1).trimmed();
     return s.toLower();
 }
 

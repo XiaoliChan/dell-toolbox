@@ -20,9 +20,25 @@ QString exePathBackslashes() {
     return QCoreApplication::applicationFilePath().replace(QLatin1Char('/'), QLatin1Char('\\'));
 }
 
-QString createError(QProcess& proc) {
-    const QString err = proc.readAllStandardError().trimmed();
+QString processError(QProcess& proc, bool finished) {
+    if (!finished)
+        return QStringLiteral("timed out");
+    const QString err = QString::fromLocal8Bit(proc.readAllStandardError()).trimmed();
     return err.isEmpty() ? QStringLiteral("exit code %1").arg(proc.exitCode()) : err;
+}
+
+bool runSchtasks(const QStringList& args, int timeoutMs, QString* errorOut = nullptr) {
+    QProcess proc;
+    proc.start(QStringLiteral("schtasks"), args);
+    const bool finished = proc.waitForFinished(timeoutMs);
+    if (!finished) {
+        proc.kill();
+        proc.waitForFinished(1000);
+    }
+    const bool ok = finished && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
+    if (!ok && errorOut)
+        *errorOut = processError(proc, finished);
+    return ok;
 }
 
 // Task XML in UTF-16 LE with BOM - the encoding Windows' own task exports
@@ -43,34 +59,35 @@ bool createViaXml(const QString& xml) {
     if (xml.isEmpty())
         return false;
     QTemporaryDir dir;
+    if (!dir.isValid())
+        return false;
     const QString xmlPath = dir.filePath(QStringLiteral("task.xml"));
     QFile out(xmlPath);
     if (!out.open(QIODevice::WriteOnly))
         return false;
     // UTF-16 LE bytes + BOM; the declaration inside says UTF-16 to match.
     const QString text = QChar(0xFEFF) + xml;
-    out.write(reinterpret_cast<const char*>(text.constData()),
-              int(text.size() * 2));
+    const qint64 byteLen = static_cast<qint64>(text.size()) * 2;
+    if (out.write(reinterpret_cast<const char*>(text.constData()), byteLen) != byteLen || !out.flush())
+        return false;
     out.close();
-    QProcess create;
-    create.start(QStringLiteral("schtasks"),
-                 {QStringLiteral("/create"), QStringLiteral("/tn"), kTaskName, QStringLiteral("/xml"), xmlPath,
-                  QStringLiteral("/f")});
-    const bool finished = create.waitForFinished(10000);
-    if (finished && create.exitStatus() == QProcess::NormalExit && create.exitCode() == 0)
+    QString err;
+    if (runSchtasks({QStringLiteral("/create"), QStringLiteral("/tn"), kTaskName, QStringLiteral("/xml"),
+                     xmlPath, QStringLiteral("/f")},
+                    10000, &err))
         return true;
-    dtbLog(warn) << "autostart: XML create failed:" << createError(create);
+    dtbLog(warn) << "autostart: XML create failed:" << err;
     return false;
 }
 } // namespace
 
 bool Autostart::setEnabled(bool on) {
     if (!on) {
-        QProcess remove;
-        remove.start(QStringLiteral("schtasks"),
-                     {QStringLiteral("/delete"), QStringLiteral("/tn"), kTaskName, QStringLiteral("/f")});
-        return remove.waitForFinished(5000) && remove.exitStatus() == QProcess::NormalExit
-               && remove.exitCode() == 0;
+        if (runSchtasks({QStringLiteral("/delete"), QStringLiteral("/tn"), kTaskName, QStringLiteral("/f")}, 5000))
+            return true;
+        // Treat an already-absent task as successfully disabled so UI toggles
+        // and "Restore defaults" do not get stuck on Enabled.
+        return !runSchtasks({QStringLiteral("/query"), QStringLiteral("/tn"), kTaskName}, 5000);
     }
     return createViaXml(xmlForExe());
 }

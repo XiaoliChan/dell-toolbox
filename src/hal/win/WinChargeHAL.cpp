@@ -1,14 +1,14 @@
 #include "hal/win/WinChargeHAL.h"
 
-#include <QCoreApplication>
 #include <QDir>
-#include <QLoggingCategory>
+#include <QFile>
 #include <QProcess>
 #include <QRegularExpression>
 
+#include "core/Logger.h"
+
 namespace dtb::win {
 namespace {
-Q_LOGGING_CATEGORY(lcCharge, "dtb.charge")
 
 bool isPasswordBlocked(int exitCode) {
     return exitCode == 65 || exitCode == 58 || exitCode == 66 || exitCode == 67;
@@ -57,10 +57,12 @@ WinChargeHAL::WinChargeHAL(std::shared_ptr<DellAcpiChannel> acpi)
         m_source = QStringLiteral("dell-acpi");
         return;
     }
-    const QStringList roots = {
-        QDir::cleanPath(qEnvironmentVariable("ProgramFiles(x86)") + "/Dell/Command Configure/X86_64"),
-        QDir::cleanPath(qEnvironmentVariable("ProgramFiles") + "/Dell/Command Configure/X86_64"),
-    };
+    QStringList roots;
+    for (const char* env : {"ProgramFiles(x86)", "ProgramFiles"}) {
+        const QString base = qEnvironmentVariable(env);
+        if (!base.isEmpty())
+            roots.append(QDir::cleanPath(base + QStringLiteral("/Dell/Command Configure/X86_64")));
+    }
     for (const QString& root : roots) {
         const QString candidate = root + "/cctk.exe";
         if (QFile::exists(candidate)) {
@@ -118,6 +120,8 @@ QList<IChargeThresholdHAL::Mode> WinChargeHAL::modes() {
                 return m_cachedModes;
             }
         }
+        // Do not negatively cache the unfiltered fallback if ACPI read failed transiently.
+        return all;
     }
     m_cachedModes = all;
     m_modesCached = true;
@@ -138,18 +142,19 @@ QString WinChargeHAL::currentMode() {
     if (m_source == QLatin1String("dell-acpi")) {
         DellAcpiChannel::ChargeState state;
         if (!m_acpi->getChargeState(state) || state.error != 0) {
-            qCWarning(lcCharge) << "charge state read failed: ok=" << m_acpi->valid()
-                                << "error=" << state.error << "mode=" << state.mode;
+            dtbLog(warn) << "charge state read failed: ok=" << m_acpi->valid()
+                         << "error=" << state.error << "mode=" << state.mode;
             return {};
         }
         const QString key = acpiModeToKey(static_cast<unsigned char>(state.mode));
         if (key.isEmpty()) {
-            // Firmware reports a mode we don't map; the raw byte identifies it.
-            qCInfo(lcCharge) << "unmapped current charging mode byte:" << state.mode;
+            dtbLog(info) << "unmapped current charging mode byte:" << state.mode;
         }
         return key;
     }
     if (m_source == QLatin1String("cctk")) {
+        if (!m_cctkUsable)
+            return {};
         QString out;
         const int code = runCctk({"--PrimaryBattChargeCfg"}, &out);
         if (isPasswordBlocked(code)) {
@@ -187,6 +192,8 @@ bool WinChargeHAL::setMode(const QString& value) {
     if (m_source == QLatin1String("dell-acpi"))
         return m_acpi->setChargeMode(mode, start, stop);
     if (m_source == QLatin1String("cctk")) {
+        if (!m_cctkUsable)
+            return false;
         const int code = runCctk({"--PrimaryBattChargeCfg=" + value}, nullptr);
         if (isPasswordBlocked(code)) {
             m_reason = QStringLiteral("BIOS setup password blocks cctk changes");

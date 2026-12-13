@@ -166,26 +166,34 @@ bool WinThermalHAL::setMode(ThermalMode mode) {
     // and remember which the machine accepts (tcc-g15 semantics).
     if (mode == ThermalMode::Balanced) {
         if (m_balancedUstt == TriState::Unknown) {
-            const bool accepted = applyModeByte(kModeBalancedUstt);
-            m_balancedUstt = accepted ? TriState::Yes : TriState::No;
-            if (accepted)
+            if (applyModeByte(kModeBalancedUstt)) {
+                m_balancedUstt = TriState::Yes;
                 return true;
+            }
+            if (applyModeByte(kModeBalancedLegacy)) {
+                m_balancedUstt = TriState::No;
+                return true;
+            }
+            return false; // transient failure: retry both on next attempt
         }
         return applyModeByte(m_balancedUstt == TriState::Yes ? kModeBalancedUstt : kModeBalancedLegacy);
     }
 
     if (mode == ThermalMode::GMode) {
-        // G3 3590 DOES support 0xAB (tcc-g15 proves it); no fallback — if the
-        // write fails we surface the failure instead of guessing.
         const bool ok = applyModeByte(kModeGMode);
         m_gMode = ok ? TriState::Yes : TriState::No;
         return ok;
     }
 
     if (mode == ThermalMode::Performance) {
-        if (m_verifiedPerfIndex >= 0 && applyModeByte(kPerfCodes[m_verifiedPerfIndex]))
-            return true;
-        m_verifiedPerfIndex = -1;
+        // Prefer the previously verified table first, while still running
+        // ModeWriteProbe across ticks so firmware bounce after sleep/AC-DC is caught.
+        int out = 0;
+        if (m_verifiedPerfIndex >= 0 && m_verifiedPerfIndex < 3)
+            m_perfOrder[out++] = m_verifiedPerfIndex;
+        for (int i = 0; i < 3; ++i)
+            if (i != m_verifiedPerfIndex)
+                m_perfOrder[out++] = i;
         return startPerformanceCandidate(0);
     }
 
@@ -206,17 +214,16 @@ bool WinThermalHAL::setMode(ThermalMode mode) {
     return applyModeByte(value);
 }
 
-bool WinThermalHAL::startPerformanceCandidate(int first) {
-    for (int i = first; i < 3; ++i) {
-        if (!applyModeByte(kPerfCodes[i]))
+bool WinThermalHAL::startPerformanceCandidate(int cursor) {
+    for (int i = cursor; i < 3; ++i) {
+        if (!applyModeByte(kPerfCodes[m_perfOrder[i]]))
             continue;
-        m_perfCandidate = i;
+        m_perfCursor = i;
         m_perfProbe.reset();
         m_perfProbeTimer.start();
-        // Accepted is not retained: verification runs on subsequent ticks,
-        // never by sleeping on the UI/controller thread.
         return true;
     }
+    m_verifiedPerfIndex = -1;
     cancelPendingModeWrite();
     dtbLog(warn) << "no performance table retained; adopting firmware readback";
     return false;
@@ -226,20 +233,21 @@ void WinThermalHAL::pollPendingModeWrite() {
     if (!hasPendingModeWrite() || m_perfProbeTimer.elapsed() < 500)
         return;
     m_perfProbeTimer.restart();
-    const int code = kPerfCodes[m_perfCandidate];
+    const int idx = m_perfOrder[m_perfCursor];
+    const int code = kPerfCodes[idx];
     const auto raw = thermalInformationOp(kOpGetCurrentProfile, 0);
     const auto result = m_perfProbe.observe(raw && (*raw & 0xFF) == code);
     if (result == ModeWriteProbe::Result::Retained) {
-        m_verifiedPerfIndex = m_perfCandidate;
+        m_verifiedPerfIndex = idx;
         dtbLog(info) << "performance table verified across ticks: 0x" << Qt::hex << code;
         cancelPendingModeWrite();
     } else if (result == ModeWriteProbe::Result::Rejected) {
-        startPerformanceCandidate(m_perfCandidate + 1);
+        startPerformanceCandidate(m_perfCursor + 1);
     }
 }
 
 void WinThermalHAL::cancelPendingModeWrite() {
-    m_perfCandidate = -1;
+    m_perfCursor = -1;
     m_perfProbe.reset();
     m_perfProbeTimer.invalidate();
 }

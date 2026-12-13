@@ -120,6 +120,11 @@ QWidget* BatteryPage::buildModesCard() {
 
     m_modeGroup = new QButtonGroup(box);
     const QString current = m_hal.charge->currentMode();
+    if (!m_hal.charge->available()) {
+        const QString reason = m_hal.charge->unavailableReason();
+        if (!reason.isEmpty())
+            m_modesSource->setText(reason);
+    }
     const QList<IChargeThresholdHAL::Mode> modes = m_hal.charge->modes();
     int index = 0;
     for (const IChargeThresholdHAL::Mode& mode : modes) {
@@ -158,13 +163,14 @@ QWidget* BatteryPage::buildModesCard() {
     }
     connect(m_modeGroup, &QButtonGroup::idClicked, this, &BatteryPage::onModeChosen);
     layout->addStretch(1);
-    box->setEnabled(!m_controller->passive());
+    box->setEnabled(!m_controller->passive() && m_hal.charge->available());
     m_modesCard = box;
     return box;
 }
 
 void BatteryPage::onSnapshot(const SystemSnapshot& s) {
-    if (m_modesCard) m_modesCard->setEnabled(!m_controller->passive());
+    if (m_modesCard)
+        m_modesCard->setEnabled(!m_controller->passive() && m_hal.charge && m_hal.charge->available());
     const BatteryInfo& b = s.battery;
     if (!b.present) {
         m_percent->setText(tr("No battery"));
@@ -227,18 +233,28 @@ void BatteryPage::onCustomRangeChanged() {
 }
 
 void BatteryPage::onModeChosen() {
-    const int id = m_modeGroup->checkedId();
-    const QList<IChargeThresholdHAL::Mode> modes = m_hal.charge->modes();
-    if (id < 0 || id >= modes.size())
+    auto* checked = m_modeGroup->checkedButton();
+    if (!checked)
         return;
-    QString value = modes[id].cctkValue;
-    if (value == "custom" && m_start && m_stop)
+    QString value = checked->property("chargeKey").toString();
+    if (value.isEmpty())
+        return;
+    if (value == QLatin1String("custom") && m_start && m_stop)
         value += QStringLiteral(":%1-%2").arg(m_start->value()).arg(m_stop->value());
     if (m_controller->passive() || !m_hal.charge->setMode(value)) {
         const QString current = m_hal.charge->currentMode().section(QLatin1Char(':'), 0, 0);
-        for (auto* button : m_modeGroup->buttons())
-            button->setChecked(button->property("chargeKey").toString() == current);
+        if (current.isEmpty()) {
+            m_modeGroup->setExclusive(false);
+            for (auto* button : m_modeGroup->buttons())
+                button->setChecked(false);
+            m_modeGroup->setExclusive(true);
+        } else {
+            for (auto* button : m_modeGroup->buttons())
+                button->setChecked(button->property("chargeKey").toString() == current);
+        }
         m_modesSource->setText(tr("Charging mode was not applied (monitor-only or backend rejected it)."));
+    } else {
+        m_modesSource->setText(tr("Backend: %1").arg(m_hal.charge->sourceName()));
     }
 }
 

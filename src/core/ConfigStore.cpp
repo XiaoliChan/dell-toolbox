@@ -4,6 +4,15 @@ namespace dtb {
 
 ConfigStore::ConfigStore(const QString& iniPath) : m_s(iniPath, QSettings::IniFormat) {}
 
+QString ConfigStore::readCommaString(const QString& key) const {
+    const QVariant v = m_s.value(key);
+    // QSettings::IniFormat parses unquoted comma-separated values as QStringList;
+    // QVariant(QStringList).toString() returns "", so join explicitly.
+    if (v.typeId() == QMetaType::QStringList)
+        return v.toStringList().join(QLatin1Char(','));
+    return v.toString();
+}
+
 QList<QPair<int, int>> ConfigStore::parsePointList(const QString& text) {
     QList<QPair<int, int>> pts;
     const auto tokens = text.split(',', Qt::SkipEmptyParts);
@@ -83,7 +92,7 @@ void ConfigStore::saveFanBoost(FanId fan, int percent) {
 
 FanCurve ConfigStore::loadCurve(FanId fan) {
     const QString key = "dtb/fan/" + QString::number(fan) + "/curve";
-    const QString raw = m_s.value(key).toString();
+    const QString raw = readCommaString(key);
     if (!raw.isEmpty()) {
         FanCurve c;
         c.setPoints(parsePointList(raw));
@@ -107,12 +116,22 @@ void ConfigStore::saveCurve(FanId fan, const QList<QPair<int, int>>& pts) {
 
 SceneParams ConfigStore::loadSceneParams() {
     SceneParams p;
+    auto readClampedInt = [&](const char* key, int def, int lo, int hi) {
+        const QVariant v = m_s.value(key);
+        if (!v.isValid())
+            return def;
+        bool ok = false;
+        const int parsed = v.toInt(&ok);
+        return ok ? qBound(lo, parsed, hi) : def;
+    };
     p.enabled = m_s.value("dtb/scene/enabled", p.enabled).toBool();
-    p.gpuEnterThreshold = m_s.value("dtb/scene/gpuEnter", p.gpuEnterThreshold).toInt();
-    p.gpuExitThreshold = m_s.value("dtb/scene/gpuExit", p.gpuExitThreshold).toInt();
-    p.enterDebounceS = m_s.value("dtb/scene/enterDebounce", p.enterDebounceS).toInt();
-    p.exitDebounceS = m_s.value("dtb/scene/exitDebounce", p.exitDebounceS).toInt();
-    p.gameProcesses = m_s.value("dtb/scene/processes").toString().split(',', Qt::SkipEmptyParts);
+    p.gpuEnterThreshold = readClampedInt("dtb/scene/gpuEnter", p.gpuEnterThreshold, 20, 100);
+    p.gpuExitThreshold = readClampedInt("dtb/scene/gpuExit", p.gpuExitThreshold, 10, 95);
+    if (p.gpuExitThreshold > p.gpuEnterThreshold)
+        p.gpuExitThreshold = p.gpuEnterThreshold;
+    p.enterDebounceS = readClampedInt("dtb/scene/enterDebounce", p.enterDebounceS, 1, 600);
+    p.exitDebounceS = readClampedInt("dtb/scene/exitDebounce", p.exitDebounceS, 1, 600);
+    p.gameProcesses = readCommaString(QStringLiteral("dtb/scene/processes")).split(QLatin1Char(','), Qt::SkipEmptyParts);
     return p;
 }
 

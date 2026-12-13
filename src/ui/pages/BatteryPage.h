@@ -24,6 +24,7 @@ private slots:
     void onCustomRangeChanged();
 
 private:
+    friend class UiRegressionTest;
     QWidget* buildStatusCard();
     QWidget* buildModesCard();
     QWidget* infoTile(const QString& caption, QLabel** valueOut);

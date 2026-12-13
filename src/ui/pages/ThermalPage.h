@@ -38,10 +38,11 @@ private slots:
     void onSnapshot(const SystemSnapshot& s);
 
 private:
+    friend class UiRegressionTest;
     QWidget* buildModeCard();
     QWidget* buildCurvesCard();
     QWidget* buildSceneCard();
-    void updateCustomPlans(const QVector<PowerPlanEntry>& plans);
+    void updateCustomPlans(const QVector<PowerPlanEntry>& plans, const QString& activeGuid);
     void addProfile(QButtonGroup* group, QVBoxLayout* layout, ThermalMode mode, const QString& title,
                     const QString& description);
 

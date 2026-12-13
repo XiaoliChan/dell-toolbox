@@ -2,6 +2,7 @@
 #include <QIcon>
 #include <QStringList>
 #include <cstdio>
+#include <cstring>
 
 #include "core/AppInfo.h"
 #include "core/ConfigStore.h"
@@ -18,18 +19,17 @@
 #include <string>
 
 namespace {
-// Windows silently drops tray balloons/toasts for Win32 apps without an
-// explicit AppUserModelID. Call it before anything creates a tray icon.
+// Windows requires AppUserModelID to be set before any HWND / tray icon is created.
 void ensureAppUserModelId() {
     SetCurrentProcessExplicitAppUserModelID(L"dtb.delltoolbox");
 }
 
-// Register a friendly display name and icon for the toast source. Without
-// this, Windows shows the raw AppUserModelID ("dtb.delltoolbox") on every
-// notification instead of "Dell Toolbox".
+// Register a friendly display name and icon for the toast source.
 void registerToastIdentity() {
     wchar_t exePath[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    const DWORD len = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH)
+        return;
     const std::wstring subkey = L"Software\\Classes\\AppUserModelId\\dtb.delltoolbox";
     HKEY key = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, subkey.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr,
@@ -39,23 +39,40 @@ void registerToastIdentity() {
     RegSetValueExW(key, L"DisplayName", 0, REG_SZ,
                    reinterpret_cast<const BYTE*>(displayName.c_str()),
                    static_cast<DWORD>((displayName.size() + 1) * sizeof(wchar_t)));
-    const std::wstring iconUri = std::wstring(exePath) + L",0";
+    const std::wstring iconUri = std::wstring(exePath, len) + L",0";
     RegSetValueExW(key, L"IconUri", 0, REG_SZ, reinterpret_cast<const BYTE*>(iconUri.c_str()),
                    static_cast<DWORD>((iconUri.size() + 1) * sizeof(wchar_t)));
     RegCloseKey(key);
 }
 
-// This is a GUI-subsystem executable: cmd.exe starts it without console
-// handles, so --doctor/--version printf output would vanish. Reattach to the
-// parent console when there is one (nothing to do when launched from Explorer).
+// GUI-subsystem executable: attach to parent console for CLI queries without
+// clobbering redirected file/pipe handles (e.g. `--doctor > doctor.txt`).
 void attachParentConsole() {
     if (!AttachConsole(ATTACH_PARENT_PROCESS))
         return;
     FILE* dummy = nullptr;
-    freopen_s(&dummy, "CONOUT$", "w", stdout);
-    freopen_s(&dummy, "CONOUT$", "w", stderr);
-    freopen_s(&dummy, "CONIN$", "r", stdin);
+    if (GetFileType(GetStdHandle(STD_OUTPUT_HANDLE)) == FILE_TYPE_UNKNOWN)
+        freopen_s(&dummy, "CONOUT$", "w", stdout);
+    if (GetFileType(GetStdHandle(STD_ERROR_HANDLE)) == FILE_TYPE_UNKNOWN)
+        freopen_s(&dummy, "CONOUT$", "w", stderr);
+    if (GetFileType(GetStdHandle(STD_INPUT_HANDLE)) == FILE_TYPE_UNKNOWN)
+        freopen_s(&dummy, "CONIN$", "r", stdin);
 }
+
+struct SingleInstanceGuard {
+    HANDLE mutex = nullptr;
+    bool acquired = false;
+    SingleInstanceGuard() {
+        mutex = CreateMutexW(nullptr, FALSE, L"Local\\dtb.delltoolbox.singleinstance");
+        acquired = mutex != nullptr && GetLastError() != ERROR_ALREADY_EXISTS;
+    }
+    ~SingleInstanceGuard() {
+        if (mutex)
+            CloseHandle(mutex);
+    }
+    SingleInstanceGuard(const SingleInstanceGuard&) = delete;
+    SingleInstanceGuard& operator=(const SingleInstanceGuard&) = delete;
+};
 } // namespace
 
 #endif
@@ -67,6 +84,13 @@ void attachParentConsole() {
 #endif
 
 namespace {
+bool hasCliArg(int argc, char* argv[], const char* flag) {
+    for (int i = 1; i < argc; ++i)
+        if (std::strcmp(argv[i], flag) == 0)
+            return true;
+    return false;
+}
+
 void printDoctor() {
 #ifdef DTB_HAL_WIN
     auto halOwner = dtb::win::createHalSet();
@@ -96,18 +120,23 @@ void printDoctor() {
     }
     pass(halOwner.set.battery && halOwner.set.battery->available(), "battery (WMI)");
     pass(halOwner.set.gpu && halOwner.set.gpu->available(), "gpu (NVAPI)");
+    // Ensure at least one system timer tick elapsed since WinLoadHAL primed PDH.
+    Sleep(50);
     pass(halOwner.set.load && halOwner.set.load->cpuLoadPercent() >= 0, "load (PDH)");
     auto* charge = halOwner.set.charge;
-    pass(charge && charge->available(), "charging modes", charge ? charge->sourceName() : QString());
-    if (charge && !charge->available()) {
+    // Probe currentMode() before reporting availability so runtime cctk BIOS
+    // password blocks populate unavailableReason() and flip available() to false.
+    const QString curCharge = (charge && charge->available()) ? charge->currentMode() : QString();
+    const bool chargeOk = charge && charge->available();
+    pass(chargeOk, "charging modes", charge ? charge->sourceName() : QString());
+    if (charge && !chargeOk) {
         const QString reason = charge->unavailableReason();
         if (!reason.isEmpty())
             std::printf("    reason: %s\n", reason.toUtf8().constData());
     }
-    if (charge && charge->available()) {
-        const QString cur = charge->currentMode();
+    if (chargeOk) {
         std::printf("  %-24s: %s\n", "current charging mode",
-                    cur.isEmpty() ? "unknown (no readback)" : cur.toUtf8().constData());
+                    curCharge.isEmpty() ? "unknown (no readback)" : curCharge.toUtf8().constData());
     }
     const QStringList classes = dtb::win::queryRelevantWmiClasses(halOwner);
     std::printf("  root\\WMI classes (battery/charge/thermal)\n");
@@ -129,15 +158,14 @@ void printDoctor() {
 } // namespace
 
 int main(int argc, char* argv[]) {
-    QApplication app(argc, argv);
+    const bool cliOnly = hasCliArg(argc, argv, "--version") || hasCliArg(argc, argv, "--doctor");
 #ifdef Q_OS_WIN
-    attachParentConsole();
     ensureAppUserModelId();
+    if (cliOnly)
+        attachParentConsole();
 #endif
+    QApplication app(argc, argv);
     QApplication::setApplicationName(dtb::app::kId);
-#ifdef Q_OS_WIN
-    registerToastIdentity();
-#endif
     QApplication::setApplicationVersion(dtb::app::kVersion);
     QApplication::setOrganizationName(dtb::app::kId);
     const QStringList args = app.arguments();
@@ -150,6 +178,13 @@ int main(int argc, char* argv[]) {
         printDoctor();
         return 0;
     }
+
+#ifdef Q_OS_WIN
+    SingleInstanceGuard singleInstance;
+    if (!singleInstance.acquired)
+        return 0;
+    registerToastIdentity();
+#endif
 
     // Portable build: everything lives next to the executable.
     const QString base = QApplication::applicationDirPath();
@@ -199,10 +234,6 @@ int main(int argc, char* argv[]) {
     dtb::ui::MainWindow window(hal, &controller, &config);
     dtbLog(info) << "ui ready";
 
-    // Start minimized when requested via flag or the Settings toggle: keep the
-    // window hidden (tray-only), matching the "Start minimized to tray" label
-    // and the old --minimized behavior. showMinimized() would park a live
-    // taskbar button instead; the tray's double-click showNormal() restores.
     const bool startMinimized = args.contains(QStringLiteral("--minimized")) || config.loadStartMinimized();
     if (!startMinimized)
         window.show();
@@ -210,5 +241,7 @@ int main(int argc, char* argv[]) {
 
     const int rc = app.exec();
     controller.stop();
+    controller.restoreBalancedOnExit();
+    dtb::Logger::shutdown();
     return rc;
 }

@@ -17,9 +17,10 @@ public:
     QString foregroundProcess() override;
 
 private:
-    void* m_query = nullptr; // PDH_HQUERY
+    void* m_query = nullptr;   // PDH_HQUERY
     void* m_counter = nullptr; // PDH_HCOUNTER
     bool m_ready = false;
+    bool m_primed = false;
 };
 
 } // namespace dtb::win

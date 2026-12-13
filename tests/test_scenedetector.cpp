@@ -61,15 +61,18 @@ private slots:
 
     void processMatchEntersAndSustainsScene() {
         SceneParams p;
-        p.gameProcesses = {"  game.exe  "};
+        p.gameProcesses = {"  \"C:\\Games\\game.exe\"  "};
         SceneDetector d(p);
         for (int i = 0; i < 10; ++i)
-            d.onTick(snap(0, "C:/x/Game.EXE"));
+            d.onTick(snap(0, "\"C:/x/Game.EXE\""));
         QVERIFY(d.inScene());
         QCOMPARE(d.trigger(), QStringLiteral("process:game.exe"));
         for (int i = 0; i < 100; ++i)
             d.onTick(snap(0, "game.exe"));
         QVERIFY(d.inScene());
+        d.reset();
+        QVERIFY(!d.inScene());
+        QVERIFY(d.trigger().isEmpty());
     }
 
     void disablingImmediatelyExitsScene() {

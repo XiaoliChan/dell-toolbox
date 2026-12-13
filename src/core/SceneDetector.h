@@ -24,6 +24,7 @@ public:
     explicit SceneDetector(SceneParams p);
 
     void onTick(const SystemSnapshot& s);
+    void reset();
     bool inScene() const { return m_inScene; }
     QString trigger() const { return m_trigger; } // "gpu" or "process:<name>"
     const SceneParams& params() const { return m_params; }

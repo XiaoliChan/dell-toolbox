@@ -18,11 +18,11 @@ struct PowerPlanEntry {
 // powercfg can take seconds: callers run it through QProcess asynchronously
 // and feed readAllStandardOutput() here (never block the UI thread).
 inline QVector<PowerPlanEntry> parsePowerPlans(const QString& powerCfgOutput) {
-    // Match the GUID shape + "(name)" rather than the literal "GUID: " label:
-    // localized powercfg output ("GUID du mode d'alimentation : ...",
-    // "Energieschema-GUID: ...") does not contain the English label.
+    // Match the GUID shape + "(name)" up to the final closing parenthesis before
+    // any trailing '*', so localized labels and names containing parentheses
+    // (e.g. "Balanced (Dell)") parse cleanly.
     static const QRegularExpression kPlanRe(QStringLiteral(
-        "([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\\s+\\(([^)]+)\\)"));
+        "([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\\s+\\((.+)\\)(?:\\s*\\*)?$"));
     QVector<PowerPlanEntry> plans;
     const QStringList lines = powerCfgOutput.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
     for (const QString& rawLine : lines) {

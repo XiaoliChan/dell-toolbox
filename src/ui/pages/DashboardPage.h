@@ -24,6 +24,7 @@ private slots:
     void onChargingModeChanged(const QString& mode);
 
 private:
+    friend class UiRegressionTest;
     QWidget* buildHeaderCard();
     QWidget* buildTempCard(const QString& title);
     QWidget* buildFansCard();

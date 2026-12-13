@@ -37,9 +37,18 @@ public:
     void setPassive(bool on);
     bool passive() const { return m_passive; }
     void stop();
+    // Safe exit handoff: when actively owning the hardware in a non-Balanced
+    // mode (especially Custom manual fan mode), restore Balanced before exiting
+    // so EC fans are never left pinned at a static speed. Never writes ConfigStore.
+    void restoreBalancedOnExit();
     void tickOnce();
 
     SystemSnapshot lastSnapshot() const { return m_snapshot; }
+    // Effective thermal profile currently active (G-Mode when game scene is
+    // overriding baseline while active; otherwise baseline).
+    ThermalMode effectiveMode() const {
+        return (!m_passive && m_scene.inScene()) ? ThermalMode::GMode : m_baseline.mode();
+    }
     // Last known charging mode ("" until the first successful poll); the
     // initial value is seeded silently - chargingModeChanged only reports
     // genuine changes afterwards.
@@ -94,6 +103,9 @@ public:
 
 signals:
     void snapshotUpdated(const dtb::SystemSnapshot& snapshot);
+    // Emitted immediately on user selection so page radios and tray stay synced.
+    void modeSelectionChanged(dtb::ThermalMode mode);
+    // Emitted when hardware write succeeds or external firmware change is adopted.
     void thermalModeChanged(dtb::ThermalMode mode, bool external);
     void configReloaded();
     void coexistenceSettingsChanged();
@@ -106,6 +118,7 @@ private:
     void adoptExternalProfile();
     void apply(const ControlTargets& t);
     void beginPlanChain();
+    void runPendingSetPlan();
     void finishPlanChain();
     void refreshActivePlanName();
     void resolveActivePlan(const QVector<PowerPlanEntry>& plans,
@@ -139,7 +152,12 @@ private:
     QString m_powerCfgProgram = QStringLiteral("powercfg");
     bool m_planSyncEnabled = true;
     bool m_planBusy = false;
+    bool m_planListInFlight = false;
+    quint64 m_planListInFlightGen = 0;
     bool m_planListRefreshQueued = false;
+    QString m_pendingSetPlanGuid;
+    quint64 m_pendingSetPlanGen = 0;
+    std::function<void(bool)> m_pendingSetPlanDone;
     ThermalMode m_planWanted = ThermalMode::Balanced;
     quint64 m_planGeneration = 0;
     QVector<PowerPlanEntry> m_powerPlans;

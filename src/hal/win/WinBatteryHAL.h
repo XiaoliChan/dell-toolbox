@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QElapsedTimer>
+
 #include <memory>
 
 #include "core/Snapshot.h"
@@ -20,7 +22,8 @@ public:
 
 private:
     std::shared_ptr<WmiConnection> m_wmi; // ROOT\WMI
-    bool m_cycleCountProbed = false;
+    bool m_cycleProbed = false;
+    QElapsedTimer m_cycleProbeTimer;
     int m_cachedCycleCount = -1;
 };
 
