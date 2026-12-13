@@ -16,6 +16,13 @@
 AppId={{7A6E2D9B-52C4-4B8A-9C31-D3F0A1B2C701}
 AppName={#AppName}
 AppVersion={#AppVersion}
+AppVerName={#AppName} {#AppVersion}
+AppPublisher=dell-toolbox contributors (unofficial zh-CN localization)
+AppPublisherURL=https://github.com/XiaoliChan/dell-toolbox
+AppSupportURL=https://github.com/XiaoliChan/dell-toolbox
+AppUpdatesURL=https://github.com/XiaoliChan/dell-toolbox/releases
+AppComments={cm:UnofficialNote}
+UninstallDisplayName={cm:UninstallName}
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 DefaultDirName={autopf64}\Dell Toolbox
@@ -28,6 +35,18 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 Uninstallable=yes
+
+[Languages]
+; Simplified Chinese first: Windows picks it automatically on a Chinese system,
+; the language dialog stays available for English users.
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[CustomMessages]
+english.UnofficialNote=Unofficial Simplified Chinese localization of Dell Toolbox (GPLv3). Original project by XiaoliChan.
+english.UninstallName=Dell Toolbox (unofficial zh-CN)
+chinesesimplified.UnofficialNote=Dell Toolbox 非官方简体中文汉化版（GPLv3 开源许可）。原作者：XiaoliChan。
+chinesesimplified.UninstallName=Dell Toolbox 中文版（非官方）
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked

@@ -10,7 +10,9 @@
 
 #include "core/AppInfo.h"
 #include "core/Autostart.h"
+#include "core/Language.h"
 #include "core/Logger.h"
+#include "ui/Theme.h"
 #include "ui/widgets/Card.h"
 #include "ui/widgets/WheelGuard.h"
 
@@ -33,7 +35,7 @@ SettingsPage::SettingsPage(HalSet hal, Controller* controller, ConfigStore* conf
 }
 
 QWidget* SettingsPage::buildGeneralCard() {
-    auto* box = new Card(QStringLiteral("General"), this);
+    auto* box = new Card(tr("General"), this);
     auto* form = new QGridLayout;
     form->setHorizontalSpacing(16);
 
@@ -53,6 +55,15 @@ QWidget* SettingsPage::buildGeneralCard() {
         startMin->setText(on ? tr("Enabled") : tr("Disabled"));
         m_config->saveStartMinimized(on);
     });
+
+    auto* languageLabel = new QLabel(tr("Interface language"), box);
+    m_language = new QComboBox(box);
+    m_language->addItem(Language::displayName(Language::Id::System), int(Language::Id::System));
+    m_language->addItem(Language::displayName(Language::Id::Chinese), int(Language::Id::Chinese));
+    m_language->addItem(Language::displayName(Language::Id::English), int(Language::Id::English));
+    m_language->setCurrentIndex(
+        m_language->findData(int(Language::idFromConfig(m_config->loadLanguage()))));
+    connect(m_language, &QComboBox::currentIndexChanged, this, &SettingsPage::onLanguageChanged);
 
     auto* planSyncLabel = new QLabel(tr("Thermal profiles switch the Windows power plan"), box);
     auto* planSync = new QPushButton(m_config->loadPowerPlanSync() ? tr("Enabled") : tr("Disabled"), box);
@@ -102,30 +113,39 @@ QWidget* SettingsPage::buildGeneralCard() {
     form->addWidget(autostart, 0, 1);
     form->addWidget(minLabel, 1, 0);
     form->addWidget(startMin, 1, 1);
-    form->addWidget(planSyncLabel, 2, 0);
-    form->addWidget(planSync, 2, 1);
-    form->addWidget(takeControlLabel, 3, 0);
-    form->addWidget(takeControl, 3, 1);
-    form->addWidget(logLabel, 4, 0);
-    form->addWidget(m_logLevel, 4, 1);
-    form->addWidget(resetLabel, 5, 0);
-    form->addWidget(reset, 5, 1);
+    form->addWidget(languageLabel, 2, 0);
+    form->addWidget(m_language, 2, 1);
+    form->addWidget(planSyncLabel, 3, 0);
+    form->addWidget(planSync, 3, 1);
+    form->addWidget(takeControlLabel, 4, 0);
+    form->addWidget(takeControl, 4, 1);
+    form->addWidget(logLabel, 5, 0);
+    form->addWidget(m_logLevel, 5, 1);
+    form->addWidget(resetLabel, 6, 0);
+    form->addWidget(reset, 6, 1);
     form->setColumnStretch(2, 1);
     box->bodyLayout()->addLayout(form);
     return box;
 }
 
 QWidget* SettingsPage::buildAboutCard() {
-    auto* box = new Card(QStringLiteral("About"), this);
+    auto* box = new Card(tr("About"), this);
     auto* layout = box->bodyLayout();
     auto* name = new QLabel(
         QStringLiteral("%1 %2").arg(QLatin1String(dtb::app::kName), QLatin1String(dtb::app::kVersion)), box);
     name->setObjectName(QStringLiteral("cardValue"));
     auto* license = new QLabel(
-        QStringLiteral("GPLv3 - <a href=\"%1\">source</a>").arg(QLatin1String(dtb::app::kRepoUrl)), box);
+        tr("GPLv3 - <a href=\"%1\">source</a>").arg(QLatin1String(dtb::app::kRepoUrl)), box);
     license->setOpenExternalLinks(true);
+    auto* translation = new QLabel(
+        tr("Unofficial Simplified Chinese localization. Based on %1 %2 by XiaoliChan.")
+            .arg(QLatin1String(dtb::app::kName), QLatin1String(dtb::app::kVersion)),
+        box);
+    translation->setObjectName(QStringLiteral("cardCaption"));
+    wrapLabel(translation);
     layout->addWidget(name);
     layout->addWidget(license);
+    layout->addWidget(translation);
     return box;
 }
 
@@ -141,6 +161,16 @@ void SettingsPage::onAutostartToggled(bool on) {
         button->setToolTip(ok ? QString() : tr("Could not update Windows startup task."));
     }
     m_config->saveAutostart(actual);
+}
+
+void SettingsPage::onLanguageChanged(int index) {
+    if (!m_language || index < 0)
+        return;
+    const auto id = static_cast<Language::Id>(m_language->itemData(index).toInt());
+    dtbLog(info) << "ui: language set to" << Language::configKey(id);
+    // Persists the choice, installs the catalog and emits languageChanged();
+    // main() rebuilds the window so every string is re-evaluated.
+    Language::instance().setId(id, m_config);
 }
 
 void SettingsPage::onLogLevelChanged(int index) {
@@ -159,6 +189,9 @@ void SettingsPage::onResetDefaults() {
     // Re-reads mode/curves/boosts/scene into the running loop and
     // emits configReloaded() so every page refreshes its controls.
     m_controller->reloadFromConfig();
+    // The reset also dropped the language choice: follow the system again
+    // (rebuilds the window when the effective language changes).
+    Language::instance().applyFromConfig(m_config);
 }
 
 } // namespace dtb::ui

@@ -38,3 +38,12 @@ if(DTB_HAL STREQUAL "win")
 else()
     target_link_libraries(dell-toolbox PRIVATE dtb_hal_mock)
 endif()
+
+# Qt translation catalogs: the .ts is edited by hand (or with Linguist), the
+# build runs lrelease and embeds the .qm as ":/i18n/<name>.qm". English is the
+# source language, so only the Simplified Chinese catalog ships.
+qt_add_translations(dell-toolbox
+    TS_FILES ${CMAKE_SOURCE_DIR}/i18n/dell-toolbox_zh_CN.ts
+    RESOURCE_PREFIX "/i18n"
+    LUPDATE_OPTIONS -no-obsolete -locations none
+)

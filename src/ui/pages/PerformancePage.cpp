@@ -40,7 +40,7 @@ PerformancePage::PerformancePage(HalSet hal, Controller* controller, ConfigStore
     // own visible card: the list shows everything saved, the buttons act on
     // the selection, sliders edit, Save persists draft targets only.
     m_profilesData = m_config->loadManualProfiles();
-    auto* profilesCard = new Card(QStringLiteral("Custom power profiles"), this);
+    auto* profilesCard = new Card(tr("Custom power profiles"), this);
     auto* pbody = profilesCard->bodyLayout();
     m_profileList = new QListWidget(profilesCard);
     m_profileList->setObjectName(QStringLiteral("profileList"));
@@ -148,7 +148,7 @@ void PerformancePage::refreshProfiles(const QString& selectName) {
     QSignalBlocker block(m_profileList);
     m_profileList->clear();
     for (const ConfigStore::ManualProfile& p : m_profilesData)
-        m_profileList->addItem(QStringLiteral("%1  -  %2 W sustained / %3 W boost").arg(p.name).arg(p.pl1W).arg(p.pl2W));
+        m_profileList->addItem(tr("%1  -  %2 W sustained / %3 W boost").arg(p.name).arg(p.pl1W).arg(p.pl2W));
     int idx = -1;
     if (!selectName.isEmpty())
         for (int i = 0; i < m_profilesData.size(); ++i)
@@ -183,7 +183,7 @@ void PerformancePage::updatePowerPlans(const QVector<PowerPlanEntry>& plans, con
 }
 
 QWidget* PerformancePage::buildPowerPlanCard() {
-    auto* box = new Card(QStringLiteral("Operating system power plan"), this);
+    auto* box = new Card(tr("Operating system power plan"), this);
     auto* layout = box->bodyLayout();
     m_planCombo = new QComboBox(box);
     m_planCombo->setObjectName(QStringLiteral("powerPlanCombo"));
@@ -207,7 +207,7 @@ QWidget* PerformancePage::buildPowerPlanCard() {
 }
 
 QWidget* PerformancePage::buildSlidersCard() {
-    auto* box = new Card(QStringLiteral("Manual power limits"), this);
+    auto* box = new Card(tr("Manual power limits"), this);
     auto* layout = box->bodyLayout();
 
     auto makeRow = [&](const QString& name, int min, int max, QSlider** slider, QLabel** value) {

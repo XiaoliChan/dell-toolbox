@@ -18,6 +18,7 @@ public:
 private slots:
     void onAutostartToggled(bool on);
     void onLogLevelChanged(int index);
+    void onLanguageChanged(int index);
     void onResetDefaults();
 
 private:
@@ -27,6 +28,7 @@ private:
     HalSet m_hal;
     Controller* m_controller; // not owned
     ConfigStore* m_config; // not owned
+    QComboBox* m_language = nullptr;
     QComboBox* m_logLevel = nullptr;
 };
 

@@ -171,7 +171,7 @@ void ThermalPage::addProfile(QButtonGroup* group, QVBoxLayout* layout, ThermalMo
 }
 
 QWidget* ThermalPage::buildModeCard() {
-    auto* box = new Card(QStringLiteral("Thermal setting"), this);
+    auto* box = new Card(tr("Thermal setting"), this);
     auto* layout = box->bodyLayout();
     layout->setSpacing(4);
     auto* modeSubtitle = new QLabel(
@@ -212,7 +212,7 @@ QWidget* ThermalPage::buildModeCard() {
 }
 
 QWidget* ThermalPage::buildCurvesCard() {
-    auto* box = new Card(QStringLiteral("Fan curves"), this);
+    auto* box = new Card(tr("Fan curves"), this);
     auto* body = new QVBoxLayout;
     body->setContentsMargins(0, 0, 0, 0);
     body->setSpacing(8);
@@ -356,7 +356,7 @@ void ThermalPage::onCurveReset() {
 }
 
 QWidget* ThermalPage::buildSceneCard() {
-    auto* box = new Card(QStringLiteral("Game auto-switch"), this);
+    auto* box = new Card(tr("Game auto-switch"), this);
     auto* sceneSubtitle = new QLabel(
         tr("Switches to G-Mode when a game is detected (GPU load above the enter threshold, or a "
            "listed foreground process) and back to your selected profile afterwards. AWCC does not "
@@ -397,7 +397,7 @@ QWidget* ThermalPage::buildSceneCard() {
         spin->setValue(seconds);
         spin->setMaximumWidth(110);
         auto* unit = new QComboBox(rowW);
-        unit->addItems({QStringLiteral("s"), QStringLiteral("min")});
+        unit->addItems({tr("s"), tr("min")});
         unit->setMaximumWidth(90);
         unit->setProperty("wasMin", false);
         hl->addWidget(spin, 1);
